@@ -1,0 +1,7 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+bin/
+.local-backup/
+.DS_Store

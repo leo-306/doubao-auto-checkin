@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  手动安装用模板。更省事的做法是直接跑 ./install-macos.sh（会自己填好路径）。
+
+  手动安装：
+    1. 把下面两处 /PATH/TO/doubao-auto-checkin 改成仓库的绝对路径
+    2. 把 /usr/local/bin/python3 改成 `which python3` 的真实输出
+    3. cp 到 ~/Library/LaunchAgents/com.doubao.autocheckin.plist
+    4. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.doubao.autocheckin.plist
+
+  卸载：
+    launchctl bootout gui/$(id -u)/com.doubao.autocheckin
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.doubao.autocheckin</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/python3</string>
+        <string>/PATH/TO/doubao-auto-checkin/checkin.py</string>
+        <string>poll</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/PATH/TO/doubao-auto-checkin</string>
+
+    <!-- 每天 09:20。想改时间就改这两个数字；想再加一轮兜底可以复制一份 StartCalendarInterval -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>20</integer>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/PATH/TO/doubao-auto-checkin/data/launchd.out</string>
+    <key>StandardErrorPath</key>
+    <string>/PATH/TO/doubao-auto-checkin/data/launchd.err</string>
+
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>
