@@ -38,6 +38,19 @@ git clone https://github.com/leo-306/doubao-auto-checkin.git "$HOME/Library/Appl
 2. 需要勾选的文件，脚本已经打印出来：Python 解释器（如 `/usr/local/bin/python3`）和 `bin/doubao-ax-signin`
 3. 勾选后脚本会自己继续，不要重开一次安装
 
+## 用户问「这权限安全吗」怎么答
+
+用户看到要授权辅助功能，往往会担心。按事实回答，**不要承诺「零风险」**——这个权限本身范围很宽（能读任意 App 的界面文字、模拟点击），能保证的是这个工具的行为：
+
+- 不联网：仓库里没有任何 HTTP 客户端，断网跑结果一样
+- 不碰凭据：不读钥匙串、不读 `Cookies`、不读客户端数据目录
+- 不截图/不录屏：只遍历 AX 树找「立即签到」这一颗按钮
+- 只点一次：找到才 `AXPress`，找不到就返回「今日已签」，不碰其他控件
+- 不改系统：不写客户端配置、不改系统设置、不装常驻服务
+- 可撤销：系统设置取消勾选立即失效；`./install-macos.sh --uninstall` 摘掉定时任务
+
+还要主动说一句：风险不在工具本身，而在「以后谁用这个被授权的程序」。所以建议勾具体目标（`/usr/local/bin/python3` 或 `bin/doubao-ax-signin`），别勾一个会被反复复用的通用 shell。代码可自行核验：`ax/doubao_signin.swift`（约 310 行）+ `checkin.py`（约 270 行），无预编译二进制、无第三方依赖。
+
 ## 验收
 
 ```bash
