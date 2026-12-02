@@ -14,8 +14,6 @@
 </div>
 
 > 一个自包含的小工具：Python 负责调度和幂等，Swift 负责通过 macOS 辅助功能（AX）点那颗按钮。**仓库里没有任何密钥**，运行时不读取任何凭据——因为豆包客户端本身已经是登录态，点界面就够了。
->
-> 豆包电脑版每天有一次签到，点位 200 额度（周一翻倍，以客户端实际文案为准）。忘了就作废，没有补签。
 
 > [!TIP]
 > **⭐ 顺手点个 Star** —— 客户端一改版，按钮文案或侧栏结构就可能变，修复会推到这里。Star 一下，等哪天连签断了，能一秒翻回来。
@@ -56,21 +54,10 @@
 
 ### 方式一：把链接丢给 Agent（推荐）
 
-在支持跑命令的 Agent 里发这句话，它会自己装完：
+直接丢给你的 Agent，一句话就够——细节它自己会看仓库里的 [`AGENTS.md`](AGENTS.md)：
 
 ```text
-帮我安装 https://github.com/leo-306/doubao-auto-checkin ：
-clone 到 ~/Library/Application Support/doubao-auto-checkin，
-编译 ax/doubao_signin.swift，
-运行 ./install-macos.sh --time 09:20 装好每天 9:20 的 launchd 任务，
-最后跑 python3 checkin.py doctor 确认全绿。
-需要我在系统设置里授权的弹窗，我会点允许。
-```
-
-如果你用的 Agent 只能执行命令、不能理解步骤，把上面那条换成：
-
-```text
-git clone https://github.com/leo-306/doubao-auto-checkin.git ~/Library/Application\ Support/doubao-auto-checkin && cd ~/Library/Application\ Support/doubao-auto-checkin && chmod +x install-macos.sh && ./install-macos.sh
+帮我把这个仓库跑起来并设置每天 09:20 自动签到：https://github.com/leo-306/doubao-auto-checkin
 ```
 
 ### 方式二：手动
@@ -80,7 +67,7 @@ git clone https://github.com/leo-306/doubao-auto-checkin.git
 cd doubao-auto-checkin
 
 # 1) 编译 AX 辅助程序（首次运行也会自动编）
-swiftc -O ax/doubao_signin.swift -o bin/doubao-ax-signin
+mkdir -p bin && swiftc -O ax/doubao_signin.swift -o bin/doubao-ax-signin
 
 # 2) 授予辅助功能权限
 #    系统设置 → 隐私与安全性 → 辅助功能 → 勾选你的终端
