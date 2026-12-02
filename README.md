@@ -62,6 +62,8 @@
 帮我把这个仓库跑起来并设置每天 09:20 自动签到：https://github.com/leo-306/doubao-auto-checkin
 ```
 
+如果这个 Agent 已经装了 `doubao-auto-checkin` 技能，连链接都不用给——说一句「装个豆包自动签到」就行。技能只是入口，安装步骤仍然只在这一份 [`AGENTS.md`](AGENTS.md) 里，不会出现两套说法。
+
 ### 方式二：手动
 
 ```bash
