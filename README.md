@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/cover.jpg" alt="doubao-auto-checkin —— 豆包每日签到自动领额度" width="100%">
+
 # 🫘 doubao-auto-checkin
 
 **每天帮你点一下豆包客户端里的「立即签到」，领 200 额度**

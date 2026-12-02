@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  @page { margin: 0 }
+  * { box-sizing: border-box; margin: 0; padding: 0 }
+  body {
+    width: 2048px; height: 1152px;
+    font-family: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    background: #fbfaf7 url("art.jpg") center/cover no-repeat;
+    color: #16202f;
+    position: relative;
+  }
+  .stage { position: absolute; left: 132px; top: 176px; width: 980px }
+
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-size: 21px; letter-spacing: .16em; font-weight: 600;
+    color: #6b7b93; text-transform: uppercase;
+  }
+  .eyebrow .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #2f7cf6; box-shadow: 0 0 0 4px rgba(47,124,246,.14);
+  }
+
+  h1 {
+    margin-top: 26px;
+    font-size: 92px; line-height: 1.02; font-weight: 700; letter-spacing: -0.028em;
+    color: #101827;
+  }
+  h1 .accent { color: #2f6df0 }
+
+  h2 {
+    margin-top: 22px;
+    font-size: 50px; line-height: 1.22; font-weight: 600; letter-spacing: .01em;
+    color: #1d2a3d;
+  }
+
+  p.lede {
+    margin-top: 26px; width: 880px;
+    font-size: 25px; line-height: 1.68; color: #5a6a80; font-weight: 400;
+  }
+  p.lede b { color: #24344a; font-weight: 600 }
+
+  .tags { margin-top: 44px; display: flex; gap: 14px }
+  .tag {
+    padding: 11px 22px; border-radius: 999px;
+    background: rgba(255,255,255,.78);
+    border: 1px solid rgba(120,150,190,.28);
+    font-size: 22px; color: #3d5273; font-weight: 500;
+    box-shadow: 0 6px 18px rgba(90,120,160,.08);
+  }
+
+  .foot {
+    position: absolute; left: 132px; bottom: 108px;
+    display: flex; align-items: center; gap: 14px;
+    font-size: 22px; color: #7a8aa1; font-weight: 500;
+  }
+  .foot .sep { width: 1px; height: 20px; background: rgba(120,150,190,.35) }
+  .foot .repo { color: #33465f }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="eyebrow"><span class="dot"></span>doubao · daily check-in</div>
+    <h1>doubao-auto-<span class="accent">checkin</span></h1>
+    <h2>豆包每日签到，一条命令搞定</h2>
+    <p class="lede">通过 macOS 辅助功能点一下客户端里的<b>「立即签到」</b>。<br>不读钥匙串、不碰 Cookie、不起无头浏览器。</p>
+    <div class="tags">
+      <span class="tag">macOS 12+</span>
+      <span class="tag">零凭据</span>
+      <span class="tag">幂等</span>
+      <span class="tag">MIT</span>
+    </div>
+  </div>
+  <div class="foot">
+    <span class="repo">github.com/leo-306/doubao-auto-checkin</span>
+    <span class="sep"></span>
+    <span>签到本该是自动的</span>
+  </div>
+</body>
+</html>
