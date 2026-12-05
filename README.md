@@ -27,8 +27,9 @@
 | | 特性 |
 |:---:|---|
 | 🔐 | **零凭据** —— 不读钥匙串、不读 `Cookies` 库、不注入浏览器，仓库不含任何密钥 |
-| 🖱️ | **像人一样点** —— 只发一次 `AXPress`，不改客户端配置、不写客户端数据目录 |
-| 🙈 | **不打扰** —— 客户端隐藏（`Cmd+H`）或最小化时直接点，跑完仍保持隐藏/最小化，不抢焦点 |
+| 🖱️ | **像人一样点** —— 前台 `AXPress`，必要时补一次真实鼠标点击（命中测试确认点在按钮上），不改客户端配置、不写客户端数据目录 |
+| 🎯 | **只认证据** —— 点完必须出现成功提示或按钮持续消失才算 `SUCCESS`，拿不到证据就报 `UNCONFIRMED`，不会假报成功 |
+| ⚠️ | **会抢一次焦点** —— 豆包在后台时点击是空操作，所以签到前会把它切到前台，跑完不还原 |
 | ♻️ | **幂等** —— 只认「立即签到」按钮，没有就是今天已签；重复运行不会多领 |
 | 🧾 | **一行 JSON** —— `report` 是人话，`needs_attention` 标出要人处理的情况 |
 | 🧰 | **零第三方依赖** —— Python 标准库 + 系统自带的 Swift 编译器 |
@@ -62,7 +63,19 @@
 帮我把这个仓库跑起来并设置每天 09:20 自动签到：https://github.com/leo-306/doubao-auto-checkin
 ```
 
-如果这个 Agent 已经装了 `doubao-auto-checkin` 技能，连链接都不用给——说一句「装个豆包自动签到」就行。技能只是入口，安装步骤仍然只在这一份 [`AGENTS.md`](AGENTS.md) 里，不会出现两套说法。
+如果这个 Agent 已经装了本仓库的 skill，连链接都不用给——说一句「装个豆包自动签到」就行。装法见下面的「给 Agent 装技能」。技能只是入口，安装步骤仍然只在这一份 [`AGENTS.md`](AGENTS.md) 里，不会出现两套说法。
+
+### 给 Agent 装技能（可选）
+
+仓库里的 [`skill/doubao-auto-checkin/`](skill/doubao-auto-checkin/) 是一个标准 Agent Skill，包含触发词、执行路由和排错表，不复制任何签到代码。把它放进 Agent 的 skills 目录即可，用软链接最省事——改仓库即生效，不会有两份实现：
+
+```bash
+git clone https://github.com/leo-306/doubao-auto-checkin.git ~/.local/share/doubao-auto-checkin
+ln -s ~/.local/share/doubao-auto-checkin/skill/doubao-auto-checkin \
+      "$HOME/Library/Application Support/Doubao/Default/.doubao/agent_mode/workspace/.user_skills/doubao-auto-checkin"
+```
+
+装完新开一个对话，说「装个豆包自动签到」或「今天签到了吗」就能命中。技能里只做一件事：找已装副本 → 没有就 `git clone` 到 `~/Library/Application Support/doubao-auto-checkin` → 交给 `install-macos.sh`。删掉那个软链接就完整卸载，不影响已装的定时任务。
 
 ### 方式二：手动
 
@@ -196,20 +209,22 @@ bin/doubao-ax-signin --check   # 只验证权限与客户端在线
 输出示例：
 
 ```json
-{"result": "SUCCESS", "report": "签到成功，+200 额度",  "needs_attention": false, "ts": "2026-12-03 09:20:11", "gained": 200}
+{"result": "SUCCESS", "report": "签到成功，+200 额度",  "needs_attention": false, "ts": "2026-12-03 09:20:11", "gained": 200, "evidence": "「立即签到」按钮消失并持续 6s 以上（AXPress）"}
 {"result": "ALREADY", "report": "今日已签到，无需重复领取", "needs_attention": false, "ts": "2026-12-03 09:20:08"}
 {"result": "PENDING", "report": "今日尚未签到（有「立即签到」按钮）", "needs_attention": false, "ts": "..."}
+{"result": "UNCONFIRMED", "report": "点了「立即签到」但没拿到成功证据：…", "needs_attention": true, "ts": "..."}
 {"result": "ERROR",   "report": "NEED_AX: 未获得辅助功能权限", "needs_attention": true,  "ts": "..."}
 ```
 
 | 字段 | 说明 |
 |---|---|
-| `result` | `SUCCESS` / `ALREADY` / `PENDING` / `ERROR` |
+| `result` | `SUCCESS` / `ALREADY` / `PENDING` / `UNCONFIRMED` / `ERROR` |
 | `report` | 一句话结论，可直接播报 |
 | `needs_attention` | 是否需要人介入 |
-| `gained` | 本次到账额度（仅 `SUCCESS`） |
+| `gained` | 本次到账额度（仅 `SUCCESS`；读不到数字时为 `null`，`report` 里也不会编造） |
+| `evidence` | 判定依据（命中的文案 / 按钮消失时长 / 点击方式），排错时先看这个 |
 
-退出码：`SUCCESS` / `ALREADY` / `PENDING` → `0`，其余 → `1`。
+退出码：`SUCCESS` / `ALREADY` / `PENDING` → `0`，`UNCONFIRMED` → `2`，其余 → `1`。
 
 ---
 
@@ -224,10 +239,12 @@ bin/doubao-ax-signin --check   # 只验证权限与客户端在线
 │  bin/doubao-ax-signin (Swift)                       │
 │  1. 按 bundle id 找到 com.bot.pc.doubao             │
 │  2. AXEnhancedUserInterface=true → 让 Chromium 建树  │
-│  3. 遍历 AX 树（上限 40000 节点）                    │
+│  3. 遍历 AX 树（上限 60000 节点）                    │
 │  4. 找 AXButton「立即签到」                          │
-│  5. AXUIElementPerformAction(button, AXPress)       │
-│  6. 15s 内等「签到成功」/ 按钮消失 → SUCCESS          │
+│  5. 把客户端切到前台（后台 AXPress 是空操作）          │
+│  6. AXPress；无效再补一次带命中测试的真实点击          │
+│  7. 25s 内要证据：成功文案 / 按钮消失 ≥6s 且树健康     │
+│     拿不到证据 → UNCONFIRMED，绝不报成功              │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -279,7 +296,8 @@ bin/doubao-ax-signin --check   # 只验证权限与客户端在线
 | `NO_CLIENT` | 客户端没装，或 `open -b com.bot.pc.doubao` 拉不起来 |
 | `NO_WINDOW` | 进程在但窗口唤不出（常见于卡在更新弹窗），手动点一下 Dock 图标再跑 |
 | `UI_NOT_READY` | 界面没渲染完，或客户端处于登出态（只能读到登录页） |
-| `UNCONFIRMED` | 点了但 15 秒内没看到成功提示。**先手动确认一次再重跑**，别连续重试 |
+| `UNCONFIRMED` | 点了但拿不到成功证据（按钮又回来 / 卡片消失但无提示）。**先手动看一眼额度，别连续重试**；现场快照在 `data/shots/dump-*.json` |
+| `NOT_FOREGROUND` | 豆包切不到前台（被别的应用占着焦点）。后台点击是空操作，所以没点。等它空闲或手动 `run` 一次 |
 | `SWIFTC_FAILED` | 没有 Xcode Command Line Tools，或 `ax/` 源码被改动 |
 | launchd 任务没动静 | 手动 `python3 checkin.py run` 先跑通；再看 `data/launchd.err`；确认辅助程序有授权 |
 
@@ -309,7 +327,8 @@ bin/doubao-ax-signin --check   # 只验证权限与客户端在线
 | 联网？ | ❌ 整个仓库没有任何 HTTP 客户端，断网跑行为一致 |
 | 读凭据？ | ❌ 不碰钥匙串、不碰 `Cookies`、不碰客户端数据目录 |
 | 看你的屏幕？ | ❌ 不截图、不录屏，只遍历 AX 树找一颗按钮 |
-| 乱点别的东西？ | ❌ 只对文案是「立即签到」的按钮发 `AXPress`，找不到就返回「今日已签」 |
+| 乱点别的东西？ | ❌ 只点文案是「立即签到」的按钮；补真实点击前用命中测试确认那个坐标上就是这颗按钮，不是就中止 |
+| 抢焦点？ | ⚠️ 会。豆包在后台时点击无效，所以签到前会把它切到前台一次，跑完不还原（不抢焦点就签不上） |
 | 改你的东西？ | ❌ 不写客户端配置、不改系统设置、不装后台服务 |
 | 能撤销吗？ | ✅ 系统设置里取消勾选立即失效；`./install-macos.sh --uninstall` 同时摘掉定时任务 |
 

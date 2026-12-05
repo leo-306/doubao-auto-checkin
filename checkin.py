@@ -12,9 +12,10 @@ doubao-auto-checkin — 豆包电脑版每日签到自动领额度（非官方�
 
 原理:
     1. 按 bundle id 找到已登录的豆包客户端
-    2. 通过 macOS 辅助功能（AX）读侧栏，判断有没有「立即签到」按钮
-    3. 有就发一次 AXPress，等「签到成功」出现才判定成功
-    4. 输出结果 JSON，写 data/last-result.json
+    2. 通过 macOS 辅助功能（AX）读界面，找「立即签到」按钮
+    3. 先把客户端切到前台再点（后台点击是空操作），点完必须拿到成功证据
+       才判定成功；拿不到就报 UNCONFIRMED，绝不把「按钮消失」当成功
+    4. 输出结果 JSON，写 data/last-result.json，点击现场快照写 data/shots/
 
 不读钥匙串、不读 Cookie、不注入浏览器、不调用任何私有接口。
 """
@@ -84,6 +85,37 @@ def emit(result, report, needs_attention=False, persist=True, **extra):
         except OSError:
             pass
     return payload
+
+
+def save_snapshot(payload):
+    """把点击现场的文案快照落盘：成功和失败都留痕，事后能复核到底看到了什么。"""
+    snapshot = payload.get("snapshot") or []
+    probe = payload.get("probe") or []
+    if not snapshot and not probe:
+        return
+    shots = os.path.join(DATA_DIR, "shots")
+    try:
+        os.makedirs(shots, exist_ok=True)
+        name = "dump-%s.json" % datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        record = {
+            "ts": now_str(),
+            "result": payload.get("result"),
+            "report": payload.get("report"),
+            "evidence": payload.get("evidence"),
+            "snapshot": snapshot,
+            "probe": probe,
+        }
+        with open(os.path.join(shots, name), "w", encoding="utf-8") as f:
+            json.dump(record, f, ensure_ascii=False, indent=2)
+        # 只留最近 20 份，别把磁盘堆满
+        old = sorted(f for f in os.listdir(shots) if f.startswith("dump-"))[:-20]
+        for f in old:
+            try:
+                os.remove(os.path.join(shots, f))
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def client_version():
@@ -182,13 +214,23 @@ def checkin(do_click=True):
     report = payload.get("report") or (proc.stderr or "").strip()[:200] or "未知错误"
     detail = payload.get("detail")
     reward = payload.get("reward")
+    evidence = payload.get("evidence")
+
+    save_snapshot(payload)
 
     if result == "SUCCESS":
-        return {"result": "SUCCESS", "report": report, "needs_attention": False, "gained": reward}
+        return {"result": "SUCCESS", "report": report, "needs_attention": False,
+                "gained": reward, "evidence": evidence}
     if result == "ALREADY":
-        return {"result": "ALREADY", "report": report, "needs_attention": False}
+        return {"result": "ALREADY", "report": report, "needs_attention": False,
+                "evidence": evidence}
     if result == "PENDING" and not do_click:
-        return {"result": "PENDING", "report": report, "needs_attention": False}
+        return {"result": "PENDING", "report": report, "needs_attention": False,
+                "evidence": evidence}
+    if result == "UNCONFIRMED":
+        # 点了但拿不到成功证据：既不能报成功，也不能说没事，交给人确认
+        return {"result": "UNCONFIRMED", "report": report, "needs_attention": True,
+                "evidence": evidence}
     raise RuntimeError("%s: %s" % (detail or result, report))
 
 
