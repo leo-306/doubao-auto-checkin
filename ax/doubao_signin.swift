@@ -433,6 +433,35 @@ func clickAt(_ p: CGPoint) {
     if let s = saved { CGWarpMouseCursorPosition(s) }
 }
 
+/// 元素是否真的可见可点：尺寸非零，且中心点落在某块屏幕里。
+/// 侧栏折叠时「立即签到」还留在 AX 树里，但宽度是 0 —— 这种元素 AXPress
+/// 会返回 .success 却什么都不发生，是「假点击」最主要的来源。
+func isClickable(_ el: AXUIElement) -> Bool {
+    guard let f = frameOf(el), f.width > 2, f.height > 2 else { return false }
+    let p = CGPoint(x: f.midX, y: f.midY)
+    return NSScreen.screens.contains { $0.frame.contains(p) }
+}
+
+/// 签到卡片在侧栏底部。侧栏折叠或窗口太窄时它会以 0 宽度留在树里，
+/// 这里先点「显示侧栏」把布局撑开；撑不开就把原元素交回，由上层报 CARD_HIDDEN。
+func revealSigninButton() -> AXUIElement? {
+    let deadline = Date().addingTimeInterval(3)
+    if let toggle = harvest(app).first(where: { label($0) == "显示侧栏" }) {
+        axPress(toggle)
+        while Date() < deadline {
+            usleep(300_000)
+            if let b = findSigninButton(harvest(app)), isClickable(b) { return b }
+        }
+    }
+    return findSigninButton(harvest(app))
+}
+
+/// 点击后界面有没有任何反应（按钮消失，或冒出点击前没有的文案）
+func interfaceChanged(_ before: Set<String>) -> Bool {
+    let after = harvest(app)
+    return findSigninButton(after) == nil || !freshNodes(after, before).isEmpty
+}
+
 /// 真实鼠标点击（AXPress 无效时的兜底）。
 func visualClick(_ el: AXUIElement) -> (Bool, String) {
     AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
@@ -513,7 +542,7 @@ if CommandLine.arguments.contains("--dry") {
                  elapsed_ms: elapsedMs(started), evidence: nil, snapshot: nil, probe: nil))
 }
 
-guard let target = button, isEnabled(target) else {
+guard let found = button, isEnabled(found) else {
     emit(Payload(result: "ERROR",
                  report: "找到「立即签到」按钮但处于禁用态，无法点击",
                  credit: nil, reward: reward, detail: "BUTTON_DISABLED",
@@ -522,8 +551,20 @@ guard let target = button, isEnabled(target) else {
 
 // ---------------------------------------------------------------- 点击签到
 
+// 卡片可能被折叠在侧栏外（宽度 0）。先撑开侧栏；撑不开就报错，绝不点不可见元素。
+var target = found
+if !isClickable(target) {
+    if let revealed = revealSigninButton() { target = revealed }
+}
+guard isClickable(target) else {
+    emit(Payload(result: "ERROR",
+                 report: "「立即签到」按钮在界面里但不可见（侧栏被折叠或窗口太窄），没有执行点击；展开侧栏或拉宽窗口后重试",
+                 credit: nil, reward: reward, detail: "CARD_HIDDEN",
+                 elapsed_ms: elapsedMs(started), evidence: nil, snapshot: nil, probe: nil))
+}
+
 // 点击前的文案快照：后面只认「点击后新出现」的文案
-let beforeLabels = labels(nodes)
+let beforeLabels = labels(harvest(app))
 let cardFrame = frameOf(target)
 let cardNearby = (cardFrame ?? .zero).insetBy(dx: -180, dy: -180)
 
@@ -535,8 +576,17 @@ guard ensureFrontmost(5.0) else {
                  elapsed_ms: elapsedMs(started), evidence: nil, snapshot: nil, probe: nil))
 }
 
+// AXPress 对 Chromium 自绘按钮并不可靠：它经常返回 .success 但界面毫无反应。
+// 所以按下后先看 2 秒，界面没动静就补一次真实鼠标点击。
 var clickNote = "AXPress"
-if !axPress(target) {
+axPress(target)
+var reacted = false
+let pressDeadline = Date().addingTimeInterval(2.0)
+while Date() < pressDeadline {
+    usleep(200_000)
+    if interfaceChanged(beforeLabels) { reacted = true; break }
+}
+if !reacted {
     let (ok, note) = visualClick(target)
     guard ok else {
         emit(Payload(result: "ERROR",

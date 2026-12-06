@@ -71,8 +71,10 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - 不要修改 `ax/doubao_signin.swift` 里的匹配文案来「适配」错误，先看 `doctor` 打印的客户端版本
 - 不要提交 `data/`、`bin/`、日志或截图
 
-## 两条踩过的坑（改代码前先看）
+## 四条踩过的坑（改代码前先看）
 
 - **豆包在后台时 `AXPress` 是空操作**：返回 `.success`，界面毫发不动。所以必须先把它切到前台再点；切不到前台就报 `NOT_FOREGROUND`，不要在后台假装点过。前台判定用 `NSWorkspace.frontmostApplication`（`isActive` 会骗人）；后台 CLI 调 `NSRunningApplication.activate` 常常抢不过，1.2s 没抢到就补 `open -b`。
+- **按钮不可见时 `AXPress` 同样返回 `.success`**：侧栏折叠 / 窗口太窄时，签到卡片仍留在 AX 树里，但 `AXSize` 宽度是 0（坐标像 `@-600,871 0x54`），按下去没有任何效果。所以点之前必须校验「尺寸 > 2 且中心点落在某块屏幕里」，不可见就先点「显示侧栏」撑开，撑不开报 `CARD_HIDDEN`，绝不点不可见元素。
+- **`AXPress` 对 Chromium 自绘按钮普遍不可靠**：按钮明明可见（184×36），`AXPress` 仍返回 `.success` 而界面毫无反应。所以按下后要观察 2 秒，界面没动静就补一次真实鼠标点击（`CGEvent` 屏幕坐标 + 命中测试），再等成功证据。
 - **「立即签到」按钮消失 ≠ 签到成功**：面板重渲染、卡片被虚拟列表卸载、窗口销毁都会让按钮消失。成功要么有成功文案，要么按钮连续消失 ≥6s 且 AX 树健康（节点数 ≥300）。拿不到证据只能报 `UNCONFIRMED`。
 
