@@ -4,7 +4,7 @@
 
 ## 目标
 
-把本仓库装成每天自动签到，一次跑通，不向用户索要任何凭据。
+把本仓库装成每天自动领取豆包「天天领额度」的签到奖励（每日 200 额度）。签到走**网页端活动接口**，登录态从本机豆包电脑版（或已登录豆包网站的浏览器）读取，不再依赖界面自动化。
 
 ## 一条命令
 
@@ -17,64 +17,68 @@ git clone https://github.com/leo-306/doubao-auto-checkin.git "$HOME/Library/Appl
 
 `install-macos.sh` 幂等，依次完成：
 
-1. 检查 macOS / 豆包客户端 / `python3`（3.8+）
-2. 编译 `ax/doubao_signin.swift` → `bin/doubao-ax-signin`（缺 Xcode CLT 会提示 `xcode-select --install` 并退出 1）
-3. 检查辅助功能权限；没有就打开系统设置面板，轮询等待最多 3 分钟
-4. 写 `~/Library/LaunchAgents/com.doubao.autocheckin.plist` 并 `launchctl bootstrap`
-5. 跑 `python3 checkin.py doctor`
+1. 检查 macOS / `python3`（3.8+）/ `openssl`
+2. 跑 `python3 checkin.py doctor`：找到本机豆包的登录 Cookie（读钥匙串密钥解密）并请求一次签到状态接口（只查不领）
+3. 写 `~/Library/LaunchAgents/com.doubao.autocheckin.plist` 并 `launchctl bootstrap`
+4. 打印日志与卸载方式
 
 ## 前置条件
 
-- macOS 12+
-- 豆包客户端已安装，且**登录过**（工具只点界面，没有登录态就没得点）
-- Xcode Command Line Tools（`xcode-select -p` 有输出即可）
-- 可选参数：`--time HH:MM`（默认 09:20）、`--dry-run`、`--uninstall`
+- macOS 12+（非 macOS 可用 `DOUBAO_COOKIE` 环境变量手动运行）
+- **已安装并登录过豆包电脑版**（或 Chrome / Edge / Brave 登录过 `www.doubao.com`）——Cookie 从它们的本地 Cookie 库读取
+- Python 3.8+（标准库即可，无第三方依赖）
+- 系统自带 `openssl`（用来解密 Chromium 的 v10 Cookie）
 
 ## 需要用户动手的一步
 
-**辅助功能授权无法自动化**。如果脚本停在权限检查：
+**登录态来自用户自己已登录的客户端/浏览器**：
 
-1. 告诉用户打开「系统设置 → 隐私与安全性 → 辅助功能」
-2. 需要勾选的文件，脚本已经打印出来：Python 解释器（如 `/usr/local/bin/python3`）和 `bin/doubao-ax-signin`
-3. 勾选后脚本会自己继续，不要重开一次安装
+- 如果 `doctor` 报 `NO_COOKIE` / `NO_LOGIN`：让用户打开豆包电脑版并确认已登录，再重跑。
+- 第一次读取 `Doubao Safe Storage` 钥匙串条目时 macOS 可能弹窗询问，让用户点「始终允许」；不要绕过，也不要要求用户提供 Cookie。
+- 如果 `doctor` 报 `AUTH_EXPIRED`：Cookie 过期了，重新登录豆包电脑版再跑。
 
-## 用户问「这权限安全吗」怎么答
+## 用户问「读 Cookie 安全吗」怎么答
 
-用户看到要授权辅助功能，往往会担心。按事实回答，**不要承诺「零风险」**——这个权限本身范围很宽（能读任意 App 的界面文字、模拟点击），能保证的是这个工具的行为：
+按事实回答，**不要承诺「零风险」**：
 
-- 不联网：仓库里没有任何 HTTP 客户端，断网跑结果一样
-- 不碰凭据：不读钥匙串、不读 `Cookies`、不读客户端数据目录
-- 不截图/不录屏：只遍历 AX 树找「立即签到」这一颗按钮
-- 只点一次：找到才 `AXPress`，找不到就返回「今日已签」，不碰其他控件
-- 不改系统：不写客户端配置、不改系统设置、不装常驻服务
-- 可撤销：系统设置取消勾选立即失效；`./install-macos.sh --uninstall` 摘掉定时任务
-
-还要主动说一句：风险不在工具本身，而在「以后谁用这个被授权的程序」。所以建议勾具体目标（`/usr/local/bin/python3` 或 `bin/doubao-ax-signin`），别勾一个会被反复复用的通用 shell。代码可自行核验：`ax/doubao_signin.swift`（约 310 行）+ `checkin.py`（约 270 行），无预编译二进制、无第三方依赖。
+- 只读 `doubao.com` 域名的 Cookie（`sessionid` 等），不是全量导出；Cookie 只放在内存里，不落盘、不打印、不写日志
+- 解密密钥来自 macOS 钥匙串里豆包客户端自己的 `Doubao Safe Storage` 条目，读取时系统会弹授权框
+- 网络请求只发往 `https://www.doubao.com` 的签到活动接口（`/alice/ug/campaign/...`），没有其他外发
+- 不启动浏览器、不截图、不模拟点击、不改客户端配置
+- 代码可自行核验：`checkin.py` 单文件；`data/`、`bin/`、`.venv/` 都在 `.gitignore`
+- 风险点如实说：登录 Cookie 等价于账号登录态，任何能读到它的程序都能操作该账号；所以只从用户本人的机器读取，不要复制到别处或提交进仓库
 
 ## 验收
 
 ```bash
-python3 checkin.py doctor        # 5 项全 ✓
-bin/doubao-ax-signin --check     # {"result":"AX_OK",...}
+python3 checkin.py doctor        # 6 项全 ✓（Python / openssl / Cookie 来源 / 登录态 / 签到接口 / 目录可写）
+python3 checkin.py status        # 只查状态：ALREADY（已签）或 PENDING（未签）
+python3 checkin.py run           # 真签到；今天已签时返回 ALREADY，幂等
 launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 ```
 
-`checkin.py run` 输出这三种都算正常：
+`checkin.py poll` 是定时任务用的命令：先看 `data/last-result.json`，当天已成功则秒退；否则先查状态，已签返回 `ALREADY`，未签才调领取接口。结果写 `data/checkin.log`。
 
-- `SUCCESS` —— 本次签到成功
-- `ALREADY` —— 今天已经签过
-- `PENDING` —— 界面没就绪，稍后重试
+结果码：
+
+- `SUCCESS` —— 本次签到成功（`gained` 为到账额度）
+- `ALREADY` —— 今天已经签过（正常结果，不是错误）
+- `PENDING` —— 仅 `status` 会返回：今天还没签
+- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `API_ERROR` / `NETWORK_ERROR`
 
 ## 不要做
 
-- 不要读钥匙串、不要读 `Cookies` 数据库、不要导出任何 Cookie —— 这个项目刻意不走那条路
-- 不要修改 `ax/doubao_signin.swift` 里的匹配文案来「适配」错误，先看 `doctor` 打印的客户端版本
-- 不要提交 `data/`、`bin/`、日志或截图
+- 不要把 Cookie、钥匙串密钥、账号信息写进仓库、日志、README 或提交记录
+- 不要要求用户把 Cookie 粘贴到聊天里；优先读本机登录态（确实不行才用 `DOUBAO_COOKIE` 环境变量，且只写本机不落仓库）
+- 不要为此再引入界面自动化 / 辅助功能权限方案
+- 不要提交 `data/`、`bin/`、`.venv/`、日志
 
-## 四条踩过的坑（改代码前先看）
+## 踩过的坑（改代码前先看）
 
-- **豆包在后台时 `AXPress` 是空操作**：返回 `.success`，界面毫发不动。所以必须先把它切到前台再点；切不到前台就报 `NOT_FOREGROUND`，不要在后台假装点过。前台判定用 `NSWorkspace.frontmostApplication`（`isActive` 会骗人）；后台 CLI 调 `NSRunningApplication.activate` 常常抢不过，1.2s 没抢到就补 `open -b`。
-- **按钮不可见时 `AXPress` 同样返回 `.success`**：侧栏折叠 / 窗口太窄时，签到卡片仍留在 AX 树里，但 `AXSize` 宽度是 0（坐标像 `@-600,871 0x54`），按下去没有任何效果。所以点之前必须校验「尺寸 > 2 且中心点落在某块屏幕里」，不可见就先点「显示侧栏」撑开，撑不开报 `CARD_HIDDEN`，绝不点不可见元素。
-- **`AXPress` 对 Chromium 自绘按钮普遍不可靠**：按钮明明可见（184×36），`AXPress` 仍返回 `.success` 而界面毫无反应。所以按下后要观察 2 秒，界面没动静就补一次真实鼠标点击（`CGEvent` 屏幕坐标 + 命中测试），再等成功证据。
-- **「立即签到」按钮消失 ≠ 签到成功**：面板重渲染、卡片被虚拟列表卸载、窗口销毁都会让按钮消失。成功要么有成功文案，要么按钮连续消失 ≥6s 且 AX 树健康（节点数 ≥300）。拿不到证据只能报 `UNCONFIRMED`。
-
+- **钥匙串服务名有多个同名条目**：豆包客户端实际可读的是 `Doubao Safe Storage`；先试 `Doubao Browser Safe Storage` 会卡在授权弹窗。`security` 子进程必须设超时（代码里 `CTL_TIMEOUT`），否则会一直挂着。
+- **`security find-generic-password` 读到的密钥只在内存里用**，不要打印或拼进日志；Cookie 串同理。
+- **接口需要稳定的设备标识**：`web_id` / `tea_uuid` 由 `data/device.json` 里的随机种子派生，种子丢了会换设备标识；不要每次运行都随机生成。
+- **`code` 要按数字判**：`0` 成功；`710012001` 登录失效；`710010702` 账号没有签到活动（工作版/飞书企业账号任务面板里没有 `daily_signin`）。
+- **领取接口幂等**：已签时返回 `data.idempotent=true`，按 `ALREADY` 处理；签完再查一次 detail 拿最新连续天数与累计额度当成功证据。
+- **Cookie 库版本 ≥ 24 时**，解密结果前 32 字节是 host 的 SHA-256，要去掉。
+- **Cookie 库被客户端占用**：先复制到临时目录（连同 `-wal`/`-shm`）再只读查询，别直接打开原库。

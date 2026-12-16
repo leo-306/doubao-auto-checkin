@@ -1,6 +1,6 @@
 ---
 name: doubao-auto-checkin
-description: 豆包电脑版每日签到与额度领取的安装、执行与排错。当用户说「豆包签到」「今天签到了吗」「帮我装个自动签到」「签到失败了」，或提到每日额度、签到额度、签到时间时使用。只通过 macOS 辅助功能点击已登录客户端，不读取任何凭据。
+description: 豆包「天天领额度」每日签到与额度领取的安装、执行与排错。当用户说「豆包签到」「今天签到了吗」「帮我装个自动签到」「签到失败了」，或提到每日额度、签到额度、签到时间时使用。通过豆包网页端活动接口签到，登录态从本机已登录的豆包电脑版或浏览器读取。
 ---
 
 # 豆包每日签到
@@ -34,7 +34,7 @@ bash skill/doubao-auto-checkin/scripts/bootstrap.sh --time 09:20
 
 ```bash
 python3 <repo>/checkin.py run      # 真签到
-python3 <repo>/checkin.py status   # 只看，不点击，不写结果
+python3 <repo>/checkin.py status   # 只看状态，不领取，不写结果
 ```
 
 输出一行 JSON，`report` 字段可直接转述给用户，不要改写数值。
@@ -45,24 +45,27 @@ python3 <repo>/checkin.py status   # 只看，不点击，不写结果
 python3 <repo>/checkin.py doctor
 ```
 
-按 `result` 处理，别急着重装：
+按 `result` / `error` 处理，别急着重装：
 
-| `result` / 现象 | 处置 |
+| `result` / `error` | 处置 |
 |---|---|
-| `NEED_AX` | 引导授权：系统设置 → 隐私与安全性 → 辅助功能，勾选 `python3` 与 `bin/doubao-ax-signin`。授权无法自动化，不要让用户重装 |
-| `NO_CLIENT` | 客户端没装或拉不起来，让用户手动打开一次 |
-| `NO_WINDOW` | 进程在但窗口唤不出（常见于更新弹窗），点一下 Dock 图标再跑 |
-| `UI_NOT_READY` | 界面没渲染完或处于登出态，确认客户端是登录状态后重试一次 |
-| `UNCONFIRMED` | 点了但没拿到成功证据。让用户自己看一眼额度，**不要连点**；现场快照在 `data/shots/dump-*.json` |
-| `NOT_FOREGROUND` | 豆包切不到前台，没点。等应用空闲或让用户手动跑一次 `checkin.py run` |
+| `NO_COOKIE` | 没找到已登录的豆包会话：让用户打开并登录豆包电脑版（或 Chrome 登录 www.doubao.com）后重跑 |
+| `NO_LOGIN` | Cookie 库里没有 `sessionid`：让用户确认客户端/浏览器已登录，或重新登录一次 |
+| `KEYCHAIN_DENIED` | 钥匙串授权被拒或超时：让用户手动跑一次 `doctor`，在弹窗点「始终允许」 |
+| `COOKIE_UNREADABLE` | Cookie 加密方式不受支持：重新登录客户端，或用 `DOUBAO_COOKIE` 环境变量指定 |
+| `AUTH_EXPIRED` | Cookie 失效（接口返回 710012001）：重新登录豆包电脑版 |
+| `NO_TASK` | 这个账号没有「每日签到」任务（工作版/飞书企业账号），不是故障 |
+| `API_ERROR` / `NETWORK_ERROR` | 服务端异常或网络失败（已自动重试 2 次）；稍后再收，检查网络 |
 | `ALREADY` | 今天已签，属正常结果，不是错误 |
+| `PENDING` | 仅 `status` 返回：今天还没签 |
 
 ## 定时
 
-本 skill 不负责调度。要周期执行，用平台的定时任务能力（本地环境）或 `install-macos.sh` 装 launchd，命令固定为 `checkin.py poll`——`poll` 当天已签会秒退，不碰客户端。
+本 skill 不负责调度。要周期执行，用平台的定时任务能力（本地环境）或 `install-macos.sh` 装 launchd，命令固定为 `checkin.py poll`——当天已成功会秒退；否则先查状态，已签不重复领取。
 
 ## 边界
 
-- 不读钥匙串、不读 `Cookies`、不读客户端数据目录；权限失败就去引导授权，**不要改成解密 Cookie 的方案**
+- 不把 Cookie、钥匙串密钥写进任何文件、日志或聊天回复
 - 不把 `checkin.py` 复制进本 skill 目录，避免两份代码漂移
-- 不修改仓库里的按钮文案匹配来「适配」报错，先看 `doctor` 打印的客户端版本
+- 不要再退回界面自动化 / 辅助功能点击方案
+- 接口或字段变了先看 `doctor` 输出与 `data/checkin.log`，不要直接猜

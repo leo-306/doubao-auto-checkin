@@ -28,7 +28,7 @@ fi
 
 printf '安装目录：%s\n' "$REPO"
 [ -f "$REPO/install-macos.sh" ] || { printf '✗ 缺少 install-macos.sh\n' >&2; exit 1; }
-[ -f "$REPO/ax/doubao_signin.swift" ] || { printf '✗ 缺少 ax/doubao_signin.swift\n' >&2; exit 1; }
+[ -f "$REPO/checkin.py" ] || { printf '✗ 缺少 checkin.py\n' >&2; exit 1; }
 
 chmod +x "$REPO/install-macos.sh" "$REPO/checkin.py" 2>/dev/null || true
 exec "$REPO/install-macos.sh" "$@"
