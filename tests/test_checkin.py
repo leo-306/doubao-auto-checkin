@@ -63,11 +63,11 @@ class StatusParseTest(unittest.TestCase):
                 checkin.fetch_status("c=1", "seed")
         self.assertEqual(ctx.exception.code, "AUTH_EXPIRED")
 
-    def test_no_activity_code(self):
-        with mock.patch.object(checkin, "_request_with_retry", return_value={"code": 710010702, "msg": "no activity"}):
+    def test_system_error_code_is_retryable_on_detail(self):
+        with mock.patch.object(checkin, "_request_with_retry", return_value={"code": 710010702, "msg": "系统错误"}):
             with self.assertRaises(checkin.CheckinError) as ctx:
                 checkin.fetch_status("c=1", "seed")
-        self.assertEqual(ctx.exception.code, "NO_TASK")
+        self.assertEqual(ctx.exception.code, "API_BAD_RESPONSE")
 
 
 class ClaimTest(unittest.TestCase):
@@ -81,11 +81,11 @@ class ClaimTest(unittest.TestCase):
             res = checkin.claim("c=1", "seed")
         self.assertEqual(res["state"], "already")
 
-    def test_no_activity(self):
-        with mock.patch.object(checkin, "_request_with_retry", return_value={"code": 710010702, "msg": "none"}):
+    def test_system_error_is_claim_refused(self):
+        with mock.patch.object(checkin, "_request_with_retry", return_value={"code": 710010702, "msg": "系统错误"}):
             with self.assertRaises(checkin.CheckinError) as ctx:
                 checkin.claim("c=1", "seed")
-        self.assertEqual(ctx.exception.code, "NO_TASK")
+        self.assertEqual(ctx.exception.code, "CLAIM_REFUSED")
 
 
 class CommandTest(unittest.TestCase):
@@ -150,6 +150,18 @@ class CommandTest(unittest.TestCase):
             payload = checkin.cmd_run("poll")
         self.assertEqual(payload["result"], "ALREADY")
         load_mock.assert_not_called()
+
+    def test_poll_does_not_repeat_refused_claim(self):
+        checkin.emit("ERROR", "服务端拒绝领取", True, error="CLAIM_REFUSED")
+        before = {"checked_in": False, "continuous_days": 4, "reward_amount": 200, "total_amount": 6900}
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", return_value=before), \
+             mock.patch.object(checkin, "claim") as claim_mock:
+            payload = checkin.cmd_run("poll")
+        self.assertEqual(payload["result"], "ERROR")
+        self.assertEqual(payload["error"], "CLAIM_REFUSED")
+        claim_mock.assert_not_called()
 
 
 class SeedTest(unittest.TestCase):

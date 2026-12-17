@@ -64,7 +64,7 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - `SUCCESS` —— 本次签到成功（`gained` 为到账额度）
 - `ALREADY` —— 今天已经签过（正常结果，不是错误）
 - `PENDING` —— 仅 `status` 会返回：今天还没签
-- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `API_ERROR` / `NETWORK_ERROR`
+- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `API_ERROR` / `NETWORK_ERROR`
 
 ## 不要做
 
@@ -78,7 +78,8 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - **钥匙串服务名有多个同名条目**：豆包客户端实际可读的是 `Doubao Safe Storage`；先试 `Doubao Browser Safe Storage` 会卡在授权弹窗。`security` 子进程必须设超时（代码里 `CTL_TIMEOUT`），否则会一直挂着。
 - **`security find-generic-password` 读到的密钥只在内存里用**，不要打印或拼进日志；Cookie 串同理。
 - **接口需要稳定的设备标识**：`web_id` / `tea_uuid` 由 `data/device.json` 里的随机种子派生，种子丢了会换设备标识；不要每次运行都随机生成。
-- **`code` 要按数字判**：`0` 成功；`710012001` 登录失效；`710010702` 账号没有签到活动（工作版/飞书企业账号任务面板里没有 `daily_signin`）。
+- **`code` 要按数字判**：`0` 成功；`710012001` 登录失效；`710010702` 是服务端「系统错误」——详情接口偶发时可以重试，领取接口返回它表示被拒绝（`CLAIM_REFUSED`），**当天不要在网页接口反复重试**，让用户去豆包电脑版点「立即签到」。
+- **网页接口不能真正领取**：`POST /alice/ug/campaign/landing/checkin` 在本机 Web 会话里一律回 `710010702 系统错误`，2026-12-17 实测点客户端自己的「立即签到」也是「签到失败，请稍后重试」。插件只读详情判断状态，`poll` 当天 `CLAIM_REFUSED` 后不再重复发写请求。
 - **领取接口幂等**：已签时返回 `data.idempotent=true`，按 `ALREADY` 处理；签完再查一次 detail 拿最新连续天数与累计额度当成功证据。
 - **Cookie 库版本 ≥ 24 时**，解密结果前 32 字节是 host 的 SHA-256，要去掉。
 - **Cookie 库被客户端占用**：先复制到临时目录（连同 `-wal`/`-shm`）再只读查询，别直接打开原库。

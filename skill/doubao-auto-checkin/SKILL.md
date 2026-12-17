@@ -55,6 +55,7 @@ python3 <repo>/checkin.py doctor
 | `COOKIE_UNREADABLE` | Cookie 加密方式不受支持：重新登录客户端，或用 `DOUBAO_COOKIE` 环境变量指定 |
 | `AUTH_EXPIRED` | Cookie 失效（接口返回 710012001）：重新登录豆包电脑版 |
 | `NO_TASK` | 这个账号没有「每日签到」任务（工作版/飞书企业账号），不是故障 |
+| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：网页接口领不了，当天不要再重试；请用户在豆包电脑版点「立即签到」 |
 | `API_ERROR` / `NETWORK_ERROR` | 服务端异常或网络失败（已自动重试 2 次）；稍后再收，检查网络 |
 | `ALREADY` | 今天已签，属正常结果，不是错误 |
 | `PENDING` | 仅 `status` 返回：今天还没签 |

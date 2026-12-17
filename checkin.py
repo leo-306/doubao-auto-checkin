@@ -52,7 +52,7 @@ CAMPAIGN_GROUP = "pc_incentive_task_mvp_v3"
 
 CODE_OK = 0
 CODE_LOGIN_INVALID = 710012001   # Cookie 失效 / 未登录
-CODE_NO_ACTIVITY = 710010702     # 账号本身没有可领的签到活动
+CODE_SYSTEM_ERROR = 710010702    # 服务端「系统错误」：查询偶发，领取返回时表示被拒绝（别当成“没活动”）
 
 TIMEOUT = int(os.environ.get("DOUBAO_TIMEOUT", "20"))
 CTL_TIMEOUT = 15                 # 调用 security / openssl 等本地命令的超时（秒）
@@ -141,6 +141,18 @@ def already_done_today():
         return False
     return (data.get("ts", "").startswith(today_str())
             and data.get("result") in ("SUCCESS", "ALREADY"))
+
+
+def claim_refused_today():
+    """今天已经有过一次领取被服务端拒绝：poll 不再重复发写请求。"""
+    try:
+        with open(RESULT_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return (data.get("ts", "").startswith(today_str())
+            and data.get("result") == "ERROR"
+            and data.get("error") == "CLAIM_REFUSED")
 
 
 # ---------------------------------------------------------------- 设备标识
@@ -495,8 +507,16 @@ def _check_business_code(payload, action):
     msg = str(payload.get("msg") or payload.get("message") or "").strip()
     if code == CODE_LOGIN_INVALID:
         raise CheckinError("AUTH_EXPIRED", "豆包登录已过期（Cookie 失效），请重新登录豆包电脑版")
-    if code == CODE_NO_ACTIVITY:
-        raise CheckinError("NO_TASK", "这个豆包账号没有可领的签到活动（%s）" % (msg or ("code %s" % code)))
+    if code == CODE_SYSTEM_ERROR:
+        if action == "任务面板查询":
+            # 详情接口偶尔也回 710010702（系统错误），是服务端抖动，不是账号没活动
+            raise CheckinError("API_BAD_RESPONSE", "豆包接口暂时异常（710010702 系统错误）")
+        # 领取被服务端拒绝：不能当“没有活动”，也不能当天反复重试
+        raise CheckinError(
+            "CLAIM_REFUSED",
+            "服务端拒绝领取（710010702 系统错误），今天的额度没领到；"
+            "请稍后在豆包电脑版点「立即签到」，不要用网页接口反复重试",
+        )
     raise CheckinError("API_ERROR", "豆包%s失败：%s（code %s）" % (action, msg or "未知错误", code))
 
 
@@ -588,6 +608,14 @@ def cmd_run(mode="run"):
             return emit("ALREADY", "今日已签到" + _status_line(st), False,
                         source=source, continuous_days=st["continuous_days"],
                         total_amount=st["total_amount"])
+        if mode == "poll" and claim_refused_today():
+            return emit(
+                "ERROR",
+                "今天领取已被服务端拒绝过（710010702 系统错误），不再重复请求；"
+                "请稍后在豆包电脑版点「立即签到」",
+                True, error="CLAIM_REFUSED", source=source,
+                continuous_days=st["continuous_days"], total_amount=st["total_amount"],
+            )
         res = claim(cookie, seed)
         if res["state"] == "already":
             return emit("ALREADY", "今日已签到" + _status_line(st), False, source=source,

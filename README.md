@@ -206,7 +206,7 @@ python3 checkin.py doctor     # 自检
 | `continuous_days` / `total_amount` | 连续签到天数 / 活动累计额度 |
 | `source` | 登录态来源（豆包 / 豆包电脑版 / Chrome 等） |
 | `evidence` | 判定依据，排错时先看这个 |
-| `error` | 错误码：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `API_ERROR` / `NETWORK_ERROR` |
+| `error` | 错误码：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `API_ERROR` / `NETWORK_ERROR` |
 
 退出码：`SUCCESS` / `ALREADY` / `PENDING` → `0`，其余 → `1`。
 
@@ -276,6 +276,7 @@ python3 checkin.py doctor     # 自检
 | `COOKIE_UNREADABLE` | Cookie 加密格式不受支持（如 v20）。重新登录客户端，或用 `DOUBAO_COOKIE` |
 | `AUTH_EXPIRED` | Cookie 失效（接口返回 710012001）。重新登录豆包电脑版即可 |
 | `NO_TASK` | 这个账号没有「每日签到」任务（工作版/飞书企业账号没有这个活动），不是故障 |
+| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：网页接口领不了，当天 `poll` 不会重复写请求；请去豆包电脑版点「立即签到」 |
 | `API_ERROR` / `NETWORK_ERROR` | 服务端异常或网络失败，已自动重试 2 次；稍后再试或检查网络 |
 | launchd 任务没动静 | 手动 `python3 checkin.py run` 先跑通；再看 `data/launchd.err` 与 `data/checkin.log` |
 
