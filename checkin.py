@@ -23,11 +23,14 @@ Cookie 只在内存中使用，不落盘、不打印、不写日志。
 也可以用环境变量 DOUBAO_COOKIE 直接传入 Cookie 字符串（优先于本机自动读取）。
 """
 
+import base64
 import hashlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -78,6 +81,54 @@ COMMON_PARAMS = {
     "use-olympus-account": "1",
     "web_tab_id": "0",
 }
+
+# 浏览器通道：借用本机已登录豆包网页的 Chrome 实例（开了远程调试端口的那个），
+# 在页面里用页面自己的登录态 + frontierSign 签名发请求，不读钥匙串、不点豆包客户端。
+# 端口从 DOUBAO_BROWSER_PORTS（逗号分隔）或默认列表里探测；DOUBAO_TRANSPORT=auto|browser|http
+DETAIL_PATH = "/alice/ug/campaign/v3/detail/"
+CHECKIN_PATH = "/alice/ug/campaign/landing/checkin"
+BROWSER_PAGE_URL = "https://www.doubao.com/chat/"
+BROWSER_PORTS_DEFAULT = (9222, 9333, 17331, 17332)
+_BROWSER_PORT_HINT = None        # 上一次成功的端口，下次优先试
+_BROWSER_EVAL_JS = r"""
+(async () => {
+  const PATH = %s;
+  const payload = JSON.stringify(%s);
+  const q = new URLSearchParams({
+    aid: '497858', real_aid: '497858', version_code: '20800',
+    device_platform: 'web', doubao_device_platform: 'web', language: 'zh',
+    pkg_type: 'release_version', pc_version: '2.32.6', doubao_pc_version: '5.72.66',
+    samantha_web: '1', web_platform: 'desktop', 'use-olympus-account': '1', web_tab_id: '0'
+  });
+  let wid = null;
+  try { wid = JSON.parse(localStorage.getItem('samantha_web_web_id') || '{}').web_id; } catch (e) {}
+  if (wid) { q.set('web_id', wid); q.set('tea_uuid', wid); }
+  let msToken = null;
+  try { const c = JSON.parse(localStorage.getItem('__tea_cache_tokens_497858') || 'null'); msToken = c && c.msToken; } catch (e) {}
+  if (msToken) q.set('msToken', msToken);
+  const headers = { 'content-type': 'application/json' };
+  try {
+    if (window.bdms && typeof window.bdms.frontierSign === 'function') {
+      const s = window.bdms.frontierSign({ 'X-MS-PAYLOAD': payload });
+      if (s && s['X-Bogus']) headers['X-Bogus'] = s['X-Bogus'];
+    }
+  } catch (e) {}
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const r = await fetch('https://www.doubao.com' + PATH + '?' + q.toString(), {
+      method: 'POST', headers, credentials: 'include', body: payload, signal: ctrl.signal
+    });
+    const t = await r.text();
+    let j = null;
+    try { j = JSON.parse(t); } catch (e) {}
+    if (j && typeof j === 'object') return JSON.stringify({ ok: true, payload: j });
+    return JSON.stringify({ ok: false, http: r.status, text: t.slice(0, 200) });
+  } catch (e) {
+    return JSON.stringify({ ok: false, error: String(e) });
+  }
+})()
+"""
 
 
 class CheckinError(Exception):
@@ -500,6 +551,223 @@ def _request_with_retry(url, cookie, body):
     raise last or CheckinError("NETWORK_ERROR", "网络请求失败")
 
 
+# ---------------------------------------------------------------- 浏览器通道（Chrome CDP）
+
+class _CDPError(Exception):
+    pass
+
+
+class _CDPClient:
+    """极简 CDP WebSocket 客户端（只用标准库）：握手、发文本帧、读帧、按 id 等响应。"""
+
+    def __init__(self, ws_url, timeout=15):
+        u = urllib.parse.urlparse(ws_url)
+        host, port = u.hostname, u.port or 80
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        path = u.path + (("?" + u.query) if u.query else "")
+        req = ("GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n") % (path, host, port, key)
+        self.sock.sendall(req.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise _CDPError("WebSocket 握手失败")
+            buf += chunk
+        head, self._buf = buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise _CDPError("WebSocket 握手被拒绝")
+        self._next_id = 0
+
+    def _send_text(self, text):
+        data = text.encode("utf-8")
+        header = bytearray([0x81])
+        n = len(data)
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack(">H", n)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        header += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _read(self, n):
+        while len(self._buf) < n:
+            chunk = self.sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise _CDPError("WebSocket 连接断开")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def _recv_frame(self):
+        b1, b2 = self._read(2)
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        n = b2 & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", self._read(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", self._read(8))[0]
+        mask = self._read(4) if masked else None
+        payload = self._read(n)
+        if mask:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return opcode, payload
+
+    def call(self, method, params=None):
+        self._next_id += 1
+        mid = self._next_id
+        self._send_text(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        deadline = time.time() + TIMEOUT
+        while time.time() < deadline:
+            opcode, payload = self._recv_frame()
+            if opcode == 0x8:
+                raise _CDPError("WebSocket 已被对端关闭")
+            if opcode != 0x1:
+                continue
+            msg = json.loads(payload.decode("utf-8", "replace"))
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise _CDPError("CDP 错误：%s" % msg["error"])
+                return msg.get("result") or {}
+        raise _CDPError("CDP 调用超时")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def browser_ports():
+    raw = (os.environ.get("DOUBAO_BROWSER_PORTS") or "").strip()
+    if raw:
+        out = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdigit():
+                out.append(int(part))
+        return out
+    return list(BROWSER_PORTS_DEFAULT)
+
+
+def _http_json(port, path, method="GET", timeout=3):
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def port_alive(port):
+    """这个端口上是不是有一个开了远程调试的 Chrome/Chromium。"""
+    try:
+        info = _http_json(port, "/json/version")
+        return isinstance(info, dict) and "webSocketDebuggerUrl" in info
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def browser_call(path, body):
+    """在已登录豆包的 Chrome 实例里新开标签页，用页面自己的登录态+签名调用接口，返回 JSON payload。"""
+    global _BROWSER_PORT_HINT
+    ports = browser_ports()
+    if _BROWSER_PORT_HINT in ports:
+        ports = [_BROWSER_PORT_HINT] + [p for p in ports if p != _BROWSER_PORT_HINT]
+    errors = []
+    for port in ports:
+        if not port_alive(port):
+            continue
+        target = None
+        cdp = None
+        try:
+            target = _http_json(port, "/json/new?" + urllib.parse.quote(BROWSER_PAGE_URL, safe=""), method="PUT")
+            cdp = _CDPClient(target["webSocketDebuggerUrl"])
+            deadline = time.time() + 15
+            ready = False
+            while time.time() < deadline:
+                r = cdp.call("Runtime.evaluate", {
+                    "expression": "document.readyState === 'complete' && location.host.endsWith('doubao.com')",
+                    "returnByValue": True,
+                })
+                if (r.get("result") or {}).get("value") is True:
+                    ready = True
+                    break
+                time.sleep(0.5)
+            if not ready:
+                errors.append(":%d 页面加载超时" % port)
+                continue
+            # 尽量等签名 SDK（bdms）就绪，没有也能发（只是少个 X-Bogus）
+            for _ in range(10):
+                r = cdp.call("Runtime.evaluate", {
+                    "expression": "!!(window.bdms && typeof window.bdms.frontierSign === 'function')",
+                    "returnByValue": True,
+                })
+                if (r.get("result") or {}).get("value") is True:
+                    break
+                time.sleep(0.5)
+            js = _BROWSER_EVAL_JS % (json.dumps(path), json.dumps(body, ensure_ascii=False))
+            r = cdp.call("Runtime.evaluate", {"expression": js, "awaitPromise": True, "returnByValue": True})
+            if r.get("exceptionDetails"):
+                errors.append(":%d 页面脚本异常" % port)
+                continue
+            value = (r.get("result") or {}).get("value")
+            if not isinstance(value, str):
+                errors.append(":%d 页面无返回" % port)
+                continue
+            out = json.loads(value)
+            if out.get("ok") and isinstance(out.get("payload"), dict):
+                _BROWSER_PORT_HINT = port
+                return out["payload"]
+            errors.append(":%d %s" % (port, out.get("error") or out.get("text") or ("HTTP %s" % out.get("http"))))
+        except (_CDPError, OSError, ValueError, KeyError) as e:
+            errors.append(":%d %s" % (port, e))
+        finally:
+            if cdp is not None:
+                cdp.close()
+            if target is not None and target.get("id"):
+                try:
+                    _http_json(port, "/json/close/" + str(target["id"]))
+                except Exception:  # noqa: BLE001
+                    pass
+    raise CheckinError("BROWSER_UNAVAILABLE", "浏览器实例不可用：%s" % ("；".join(errors) or "没找到开着远程调试端口的 Chrome"))
+
+
+def _browser_request_with_retry(path, body):
+    last = None
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            payload = browser_call(path, body)
+            if _int_code(payload) is None and attempt < len(RETRY_DELAYS):
+                last = CheckinError("API_BAD_RESPONSE", "豆包接口暂时异常，稍后重试")
+            else:
+                return payload
+        except CheckinError as e:
+            if e.code != "BROWSER_UNAVAILABLE":
+                raise
+            last = e
+            break  # 端口都不通，重试没意义
+        if attempt < len(RETRY_DELAYS):
+            time.sleep(RETRY_DELAYS[attempt])
+    raise last or CheckinError("BROWSER_UNAVAILABLE", "浏览器实例不可用")
+
+
+def browser_transport_enabled():
+    pref = (os.environ.get("DOUBAO_TRANSPORT") or "auto").strip().lower()
+    if pref in ("http", "off", "0", "cookie"):
+        return False
+    if pref in ("browser", "cdp", "chrome"):
+        return True
+    return any(port_alive(p) for p in browser_ports())
+
+
+# ---------------------------------------------------------------- 业务响应判定
+
 def _check_business_code(payload, action):
     code = _int_code(payload)
     if code == CODE_OK:
@@ -520,9 +788,13 @@ def _check_business_code(payload, action):
     raise CheckinError("API_ERROR", "豆包%s失败：%s（code %s）" % (action, msg or "未知错误", code))
 
 
-def fetch_status(cookie, seed):
+def fetch_status(cookie, seed, browser=False):
     """查询今天是否已签到。返回 dict(checked_in, continuous_days, reward_amount, total_amount)。"""
-    payload = _request_with_retry(api_url(DETAIL_URL, seed), cookie, {"campaign_group_code": CAMPAIGN_GROUP})
+    body = {"campaign_group_code": CAMPAIGN_GROUP}
+    if browser:
+        payload = _browser_request_with_retry(DETAIL_PATH, body)
+    else:
+        payload = _request_with_retry(api_url(DETAIL_URL, seed), cookie, body)
     _check_business_code(payload, "任务面板查询")
     data = payload.get("data") or {}
     tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
@@ -545,9 +817,13 @@ def fetch_status(cookie, seed):
     }
 
 
-def claim(cookie, seed):
+def claim(cookie, seed, browser=False):
     """领取今日签到奖励。返回 dict(state='signed'|'already', credit)。"""
-    payload = _request_with_retry(api_url(CHECKIN_URL, seed), cookie, {"scene": CAMPAIGN_GROUP})
+    body = {"scene": CAMPAIGN_GROUP}
+    if browser:
+        payload = _browser_request_with_retry(CHECKIN_PATH, body)
+    else:
+        payload = _request_with_retry(api_url(CHECKIN_URL, seed), cookie, body)
     _check_business_code(payload, "签到")
     data = payload.get("data") or {}
     if data.get("idempotent") is True:
@@ -597,44 +873,64 @@ def cmd_status():
         return emit("ERROR", "未预期错误：%s" % e, True, persist=False, error="UNEXPECTED")
 
 
+def _run_once(mode, browser):
+    """按指定通道执行一次「查状态 → 未签则领取 → 回查」。返回 payload dict。"""
+    cookie, seed, source = None, None, ""
+    if browser:
+        source = "浏览器实例（Chrome CDP）"
+    else:
+        cookie, source = load_cookie()
+        seed = load_seed()
+    st = fetch_status(cookie, seed, browser=browser)
+    if st["checked_in"]:
+        return emit("ALREADY", "今日已签到" + _status_line(st), False,
+                    source=source, continuous_days=st["continuous_days"],
+                    total_amount=st["total_amount"])
+    if mode == "poll" and claim_refused_today():
+        return emit(
+            "ERROR",
+            "今天领取已被服务端拒绝过（710010702 系统错误），不再重复请求；"
+            "请稍后在豆包电脑版点「立即签到」",
+            True, error="CLAIM_REFUSED", source=source,
+            continuous_days=st["continuous_days"], total_amount=st["total_amount"],
+        )
+    res = claim(cookie, seed, browser=browser)
+    if res["state"] == "already":
+        return emit("ALREADY", "今日已签到" + _status_line(st), False, source=source,
+                    continuous_days=st["continuous_days"], total_amount=st["total_amount"])
+    credit = res.get("credit") or st.get("reward_amount") or 0
+    # 领取后再查一次状态，用服务端数据做成功证据并拿到最新连续天数
+    try:
+        after = fetch_status(cookie, seed, browser=browser)
+    except CheckinError:
+        after = st
+    gained = credit or None
+    report = "签到成功"
+    if gained:
+        report += "，+%d 额度" % gained
+    report += _status_line(after)
+    evidence = "checkin 成功，detail 回查 checked_in_today=true" if after.get("checked_in") else "checkin 接口返回成功"
+    return emit("SUCCESS", report, False, source=source, gained=gained,
+                continuous_days=after.get("continuous_days", 0),
+                total_amount=after.get("total_amount", 0), evidence=evidence)
+
+
 def cmd_run(mode="run"):
     try:
         if mode == "poll" and already_done_today():
             return emit("ALREADY", "今日已签到（本次跳过）")
-        cookie, source = load_cookie()
-        seed = load_seed()
-        st = fetch_status(cookie, seed)
-        if st["checked_in"]:
-            return emit("ALREADY", "今日已签到" + _status_line(st), False,
-                        source=source, continuous_days=st["continuous_days"],
-                        total_amount=st["total_amount"])
-        if mode == "poll" and claim_refused_today():
-            return emit(
-                "ERROR",
-                "今天领取已被服务端拒绝过（710010702 系统错误），不再重复请求；"
-                "请稍后在豆包电脑版点「立即签到」",
-                True, error="CLAIM_REFUSED", source=source,
-                continuous_days=st["continuous_days"], total_amount=st["total_amount"],
-            )
-        res = claim(cookie, seed)
-        if res["state"] == "already":
-            return emit("ALREADY", "今日已签到" + _status_line(st), False, source=source,
-                        continuous_days=st["continuous_days"], total_amount=st["total_amount"])
-        credit = res.get("credit") or st.get("reward_amount") or 0
-        # 领取后再查一次状态，用服务端数据做成功证据并拿到最新连续天数
-        try:
-            after = fetch_status(cookie, seed)
-        except CheckinError:
-            after = st
-        gained = credit or None
-        report = "签到成功"
-        if gained:
-            report += "，+%d 额度" % gained
-        report += _status_line(after)
-        evidence = "checkin 成功，detail 回查 checked_in_today=true" if after.get("checked_in") else "checkin 接口返回成功"
-        return emit("SUCCESS", report, False, source=source, gained=gained,
-                    continuous_days=after.get("continuous_days", 0),
-                    total_amount=after.get("total_amount", 0), evidence=evidence)
+        want_browser = browser_transport_enabled()
+        pref = (os.environ.get("DOUBAO_TRANSPORT") or "auto").strip().lower()
+        if want_browser:
+            try:
+                return _run_once(mode, browser=True)
+            except CheckinError as e:
+                # auto 模式下浏览器通道不可用/未登录：退回本机 Cookie + HTTP 接口
+                if pref == "auto" and e.code in ("BROWSER_UNAVAILABLE", "AUTH_EXPIRED", "NETWORK_ERROR"):
+                    pass
+                else:
+                    raise
+        return _run_once(mode, browser=False)
     except CheckinError as e:
         return emit("ERROR", "%s: %s" % (e.code, e.message), True, error=e.code)
     except Exception as e:  # noqa: BLE001
@@ -648,6 +944,11 @@ def cmd_doctor():
         checks.append({"item": item, "ok": bool(ok), "detail": detail})
 
     add("Python", sys.version_info >= (3, 8), sys.version.split()[0])
+
+    alive = [p for p in browser_ports() if port_alive(p)]
+    add("浏览器通道（可选）", bool(alive),
+        ("检测到 Chrome 远程调试端口：%s（默认优先走浏览器）" % "、".join(str(p) for p in alive))
+        if alive else "未检测到开着远程调试端口的 Chrome；auto 模式退回本机 Cookie + HTTP")
 
     try:
         openssl = _openssl_bin()
@@ -693,7 +994,7 @@ def cmd_doctor():
 
     add("目录可写", os.access(BASE_DIR, os.W_OK), BASE_DIR)
 
-    ok = all(c["ok"] for c in checks)
+    ok = all(c["ok"] for c in checks if not c["item"].endswith("（可选）"))
     for c in checks:
         print("%s %s%s" % ("✓" if c["ok"] else "✗", c["item"],
                            (" —— " + c["detail"]) if c["detail"] else ""))

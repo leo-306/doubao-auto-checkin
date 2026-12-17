@@ -240,6 +240,18 @@ python3 checkin.py doctor     # 自检
 | 辅助功能（AX）读界面点按钮 | 依赖界面结构、按钮文案、窗口是否在前台；客户端一改版就失效（之前多次 `UI_NOT_READY`） |
 | 网页端活动接口（当前方案） | 直接读本机登录态调接口，不碰界面；只要还登录着就能签，返回里有连续的签到天数和累计额度做证据 |
 
+### 浏览器通道（默认优先，可选）
+
+如果本机有一个开着远程调试端口的 Chrome 实例，并且里面已登录 `www.doubao.com`，`run` / `poll` / `silent` 会**默认优先走浏览器通道**：
+
+1. 探测端口（默认 `9222,9333,17331,17332`，可用 `DOUBAO_BROWSER_PORTS` 覆盖）
+2. 在实例里临时新开一个标签页打开 `https://www.doubao.com/chat/`，用页面自己的登录态和 `window.bdms.frontierSign` 签名调用 detail / checkin 接口，调用完立即关掉这个标签页
+3. 不读钥匙串、不读 Cookie 库、不点击豆包客户端界面
+
+浏览器通道不可用或该实例登录已过期时，`DOUBAO_TRANSPORT=auto`（默认）会自动退回「本机 Cookie + HTTP 接口」；设 `DOUBAO_TRANSPORT=http` 可强制走 HTTP，设 `DOUBAO_TRANSPORT=browser` 则只走浏览器（不可用直接报 `BROWSER_UNAVAILABLE`）。`status` 与 `doctor` 里的「签到接口」检查仍走本机 Cookie + HTTP。
+
+> 实测（2026-12-17）：网页端/浏览器内带签名调 `landing/checkin` 与客户端内点签到，都会收到 `710010702 系统错误`，说明该接口目前对网页通道拒绝领取（社区反馈网页调用失败还可能消耗当天次数）。遇到 `CLAIM_REFUSED` 当天不要反复重试。
+
 ### 登录态来源优先级
 
 1. `DOUBAO_COOKIE` 环境变量（手动指定全文 Cookie，跨平台备用）
@@ -260,6 +272,8 @@ python3 checkin.py doctor     # 自检
 | `DOUBAO_CHECKIN_LOG` | `$DOUBAO_DATA_DIR/checkin.log` | 日志路径 |
 | `DOUBAO_TIMEOUT` | `20` | 接口请求超时秒数 |
 | `DOUBAO_PYTHON` | 自动探测 | 指定安装器使用的 python3 |
+| `DOUBAO_TRANSPORT` | `auto` | `auto`：有可用浏览器实例优先走浏览器，否则退回本机 Cookie + HTTP；`browser`：只走浏览器；`http`：强制走 HTTP |
+| `DOUBAO_BROWSER_PORTS` | `9222,9333,17331,17332` | 浏览器通道要探测的 Chrome 远程调试端口（逗号分隔） |
 
 `data/checkin.log` 超过 512 KB 自动截断，只留最近 200 行。`data/device.json` 只存一个随机设备种子，不含任何账号信息。
 
@@ -276,7 +290,8 @@ python3 checkin.py doctor     # 自检
 | `COOKIE_UNREADABLE` | Cookie 加密格式不受支持（如 v20）。重新登录客户端，或用 `DOUBAO_COOKIE` |
 | `AUTH_EXPIRED` | Cookie 失效（接口返回 710012001）。重新登录豆包电脑版即可 |
 | `NO_TASK` | 这个账号没有「每日签到」任务（工作版/飞书企业账号没有这个活动），不是故障 |
-| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：网页接口领不了，当天 `poll` 不会重复写请求；请去豆包电脑版点「立即签到」 |
+| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：网页接口/浏览器通道都领不了，当天 `poll` 不会重复写请求；请去豆包电脑版点「立即签到」 |
+| `BROWSER_UNAVAILABLE` | `DOUBAO_TRANSPORT=browser` 时没找到开着远程调试端口的 Chrome，或页面里调用接口失败；`auto` 模式会自动退回 HTTP |
 | `API_ERROR` / `NETWORK_ERROR` | 服务端异常或网络失败，已自动重试 2 次；稍后再试或检查网络 |
 | launchd 任务没动静 | 手动 `python3 checkin.py run` 先跑通；再看 `data/launchd.err` 与 `data/checkin.log` |
 

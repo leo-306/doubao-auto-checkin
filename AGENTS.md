@@ -4,7 +4,7 @@
 
 ## 目标
 
-把本仓库装成每天自动领取豆包「天天领额度」的签到奖励（每日 200 额度）。签到走**网页端活动接口**，登录态从本机豆包电脑版（或已登录豆包网站的浏览器）读取，不再依赖界面自动化。
+把本仓库装成每天自动领取豆包「天天领额度」的签到奖励（每日 200 额度）。签到走**网页端活动接口**，登录态优先借用本机已登录豆包网页的 Chrome 实例（开着远程调试端口，在页面内带 `X-Bogus` 签名调用接口，不点客户端界面），没有可用实例时退回读取本机豆包电脑版（或浏览器）Cookie + HTTP 接口。
 
 ## 一条命令
 
@@ -51,7 +51,7 @@ git clone https://github.com/leo-306/doubao-auto-checkin.git "$HOME/Library/Appl
 ## 验收
 
 ```bash
-python3 checkin.py doctor        # 6 项全 ✓（Python / openssl / Cookie 来源 / 登录态 / 签到接口 / 目录可写）
+python3 checkin.py doctor        # 全 ✓（Python / 浏览器通道（可选）/ openssl / Cookie 来源 / 登录态 / 签到接口 / 目录可写）
 python3 checkin.py status        # 只查状态：ALREADY（已签）或 PENDING（未签）
 python3 checkin.py run           # 真签到；今天已签时返回 ALREADY，幂等
 launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
@@ -64,7 +64,7 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - `SUCCESS` —— 本次签到成功（`gained` 为到账额度）
 - `ALREADY` —— 今天已经签过（正常结果，不是错误）
 - `PENDING` —— 仅 `status` 会返回：今天还没签
-- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `API_ERROR` / `NETWORK_ERROR`
+- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `BROWSER_UNAVAILABLE` / `API_ERROR` / `NETWORK_ERROR`
 
 ## 不要做
 
@@ -79,7 +79,8 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - **`security find-generic-password` 读到的密钥只在内存里用**，不要打印或拼进日志；Cookie 串同理。
 - **接口需要稳定的设备标识**：`web_id` / `tea_uuid` 由 `data/device.json` 里的随机种子派生，种子丢了会换设备标识；不要每次运行都随机生成。
 - **`code` 要按数字判**：`0` 成功；`710012001` 登录失效；`710010702` 是服务端「系统错误」——详情接口偶发时可以重试，领取接口返回它表示被拒绝（`CLAIM_REFUSED`），**当天不要在网页接口反复重试**，让用户去豆包电脑版点「立即签到」。
-- **网页接口不能真正领取**：`POST /alice/ug/campaign/landing/checkin` 在本机 Web 会话里一律回 `710010702 系统错误`，2026-12-17 实测点客户端自己的「立即签到」也是「签到失败，请稍后重试」。插件只读详情判断状态，`poll` 当天 `CLAIM_REFUSED` 后不再重复发写请求。
+- **网页接口不能真正领取**：`POST /alice/ug/campaign/landing/checkin` 在本机 Web 会话里一律回 `710010702 系统错误`，2026-12-17 实测在已登录豆包网页的 Chrome 页面里带 `X-Bogus`（`window.bdms.frontierSign({'X-MS-PAYLOAD': payload})`）+ `msToken` 调用也是同样错误，点客户端自己的「立即签到」也是「签到失败，请稍后重试」。因此 `poll` 当天 `CLAIM_REFUSED` 后不再重复发写请求。
+- **浏览器通道（`DOUBAO_TRANSPORT=auto|browser|http`）**：默认端口 `9222,9333,17331,17332`（`DOUBAO_BROWSER_PORTS` 可覆盖）。在 Chrome 实例里用 `PUT /json/new?url=` 临时开标签页打开 `https://www.doubao.com/chat/`，通过 `Runtime.evaluate` 做带签名的 `fetch`（`credentials:'include'`），完成即 `GET /json/close/<id>` 关掉标签页；只开临时标签页，不动用户已有标签页，也不用 Playwright 等第三方依赖（代码里自带极简 CDP WebSocket 客户端）。`auto` 下浏览器未登录/不可用会自动退回 Cookie + HTTP。`status`/`doctor` 的接口检查不走浏览器通道。
 - **领取接口幂等**：已签时返回 `data.idempotent=true`，按 `ALREADY` 处理；签完再查一次 detail 拿最新连续天数与累计额度当成功证据。
 - **Cookie 库版本 ≥ 24 时**，解密结果前 32 字节是 host 的 SHA-256，要去掉。
 - **Cookie 库被客户端占用**：先复制到临时目录（连同 `-wal`/`-shm`）再只读查询，别直接打开原库。
