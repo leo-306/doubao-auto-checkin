@@ -228,14 +228,27 @@ class UIFallbackTest(unittest.TestCase):
         self.assertIn("点击兜底", payload["source"])
         self.assertEqual(payload["gained"], 200)
 
-    def test_http_refused_ui_already(self):
+    def test_http_refused_ui_already_confirmed_by_http(self):
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", side_effect=[self.before, self.after]), \
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin", return_value={"result": "ALREADY", "report": "今日已签到"}):
+            payload = checkin.cmd_run("run")
+        self.assertEqual(payload["result"], "ALREADY")
+        self.assertIn("连续 5 天", payload["report"])
+
+    def test_http_refused_ui_already_not_trusted_without_http(self):
+        # 界面文案可能误匹配聊天记录：接口回查未签时绝不能报 ALREADY
         with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
              mock.patch.object(checkin, "load_seed", return_value="seed"), \
              mock.patch.object(checkin, "fetch_status", return_value=self.before), \
              mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
              mock.patch.object(checkin, "ui_click_checkin", return_value={"result": "ALREADY", "report": "今日已签到"}):
             payload = checkin.cmd_run("run")
-        self.assertEqual(payload["result"], "ALREADY")
+        self.assertEqual(payload["result"], "ERROR")
+        self.assertEqual(payload["error"], "CLAIM_REFUSED")
+        self.assertIn("未确认成功", payload["report"])
 
     def test_http_refused_ui_need_ax_keeps_root_cause(self):
         with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \

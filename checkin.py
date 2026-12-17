@@ -759,7 +759,15 @@ def _run_ui_fallback():
     evidence = ui.get("evidence") or ""
     source = "点击兜底（豆包客户端 AX）"
     if result == "ALREADY":
-        return emit("ALREADY", report or "今日已签到", False, source=source, evidence=evidence)
+        # 界面文案可能来自聊天记录等误匹配，必须用只读详情接口确认
+        st = _confirm_with_http()
+        if st is None or st.get("checked_in") is not True:
+            raise CheckinError("UI_UNCONFIRMED",
+                               "客户端界面提示已签到，但接口回查%s，未确认成功"
+                               % ("显示今日未签到" if st is not None else "失败"))
+        return emit("ALREADY", "今日已签到" + _status_line(st), False, source=source,
+                    evidence=evidence, continuous_days=st.get("continuous_days", 0),
+                    total_amount=st.get("total_amount", 0))
     # SUCCESS：必须回查接口确认，不能只凭按钮消失/提示判定
     st = _confirm_with_http()
     if st is not None and st.get("checked_in") is not True:

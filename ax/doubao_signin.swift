@@ -194,14 +194,17 @@ func findCard(_ nodes: [AXUIElement]) -> AXUIElement? {
     return nil
 }
 
-/// 已签文案。同样只认短文案，并排除带引号的（对话里引用「签到成功」四个字的情况）
+/// 已签文案。只认签到卡片里的短状态词：聊天记录/会话列表里可能出现
+/// “确认已经签到成功”“今日已签到，连续 5 天”这类长句，必须排除，
+/// 否则会被误判成已签。
 func findSignedText(_ nodes: [AXUIElement]) -> String? {
     let keys = ["今日已签到", "已签到", "今日已领", "明天再来", "明日再来", "已经签到"]
+    let banned = ["\"", "“", "”", "：", ":", "，", ",", "。", "！", "!", "？", "?"]
     for el in nodes {
         let t = label(el).trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty || t.count > 20 { continue }
-        if t.contains("\"") || t.contains("“") || t.contains("”") { continue }
-        if keys.contains(where: { t.contains($0) }) { return t }
+        if t.isEmpty || t.count > 8 { continue }
+        if banned.contains(where: { t.contains($0) }) { continue }
+        if keys.contains(t) { return t }
     }
     return nil
 }
