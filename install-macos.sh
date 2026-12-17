@@ -32,6 +32,9 @@ while [ $# -gt 0 ]; do
             HOUR="${2%%:*}"
             MINUTE="${2##*:}"
             [[ "$HOUR" =~ ^[0-9]+$ && "$MINUTE" =~ ^[0-9]+$ ]] || die "时间格式应为 HH:MM"
+            HOUR=$((10#$HOUR))
+            MINUTE=$((10#$MINUTE))
+            (( HOUR <= 23 && MINUTE <= 59 )) || die "时间超出范围：$2"
             shift 2
             ;;
         --dry-run)   DRY_RUN=1; shift ;;
@@ -131,7 +134,7 @@ PLIST_EOF
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl bootstrap 失败，看 $PLIST"
-ok "已安装定时任务 $LABEL：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")"
+ok "已安装定时任务 ${LABEL}：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")"
 
 say ""
 say "日志：$HERE/data/checkin.log"
