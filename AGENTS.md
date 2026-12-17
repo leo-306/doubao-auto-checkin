@@ -4,7 +4,7 @@
 
 ## 目标
 
-把本仓库装成每天自动领取豆包「天天领额度」的签到奖励（每日 200 额度）。签到走**网页端活动接口**，登录态优先借用本机已登录豆包网页的 Chrome 实例（开着远程调试端口，在页面内带 `X-Bogus` 签名调用接口，不点客户端界面），没有可用实例时退回读取本机豆包电脑版（或浏览器）Cookie + HTTP 接口。
+把本仓库装成每天自动领取豆包「天天领额度」的签到奖励（每日 200 额度）。签到走**接口优先 + 客户端点击兜底**：读取本机豆包电脑版（或浏览器）Cookie，用与豆包电脑版 2.40.20 客户端一致的参数调用活动接口（`detail` 查状态、`landing/checkin` 领取）；接口失败时用 macOS 辅助功能激活客户端并点击「立即签到」按钮，再回查接口确认。
 
 ## 一条命令
 
@@ -44,14 +44,14 @@ git clone https://github.com/leo-306/doubao-auto-checkin.git "$HOME/Library/Appl
 - 只读 `doubao.com` 域名的 Cookie（`sessionid` 等），不是全量导出；Cookie 只放在内存里，不落盘、不打印、不写日志
 - 解密密钥来自 macOS 钥匙串里豆包客户端自己的 `Doubao Safe Storage` 条目，读取时系统会弹授权框
 - 网络请求只发往 `https://www.doubao.com` 的签到活动接口（`/alice/ug/campaign/...`），没有其他外发
-- 不启动浏览器、不截图、不模拟点击、不改客户端配置
+- 默认只调接口，不截图、不改客户端配置；接口失败触发点击兜底时才激活豆包客户端并点「立即签到」（需用户授权辅助功能）
 - 代码可自行核验：`checkin.py` 单文件；`data/`、`bin/`、`.venv/` 都在 `.gitignore`
 - 风险点如实说：登录 Cookie 等价于账号登录态，任何能读到它的程序都能操作该账号；所以只从用户本人的机器读取，不要复制到别处或提交进仓库
 
 ## 验收
 
 ```bash
-python3 checkin.py doctor        # 全 ✓（Python / 浏览器通道（可选）/ openssl / Cookie 来源 / 登录态 / 签到接口 / 目录可写）
+python3 checkin.py doctor        # 全 ✓（Python / 点击兜底（可选 AX）/ openssl / Cookie 来源 / 登录态 / 签到接口 / 目录可写）
 python3 checkin.py status        # 只查状态：ALREADY（已签）或 PENDING（未签）
 python3 checkin.py run           # 真签到；今天已签时返回 ALREADY，幂等
 launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
@@ -64,13 +64,13 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - `SUCCESS` —— 本次签到成功（`gained` 为到账额度）
 - `ALREADY` —— 今天已经签过（正常结果，不是错误）
 - `PENDING` —— 仅 `status` 会返回：今天还没签
-- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `BROWSER_UNAVAILABLE` / `API_ERROR` / `NETWORK_ERROR`
+- `ERROR` —— 带 `error` 字段：`NO_COOKIE` / `NO_LOGIN` / `KEYCHAIN_DENIED` / `COOKIE_UNREADABLE` / `AUTH_EXPIRED` / `NO_TASK` / `CLAIM_REFUSED` / `UI_UNCONFIRMED` / `NEED_AX` / `NO_CLIENT` / `NO_WINDOW` / `API_ERROR` / `NETWORK_ERROR`
 
 ## 不要做
 
 - 不要把 Cookie、钥匙串密钥、账号信息写进仓库、日志、README 或提交记录
 - 不要要求用户把 Cookie 粘贴到聊天里；优先读本机登录态（确实不行才用 `DOUBAO_COOKIE` 环境变量，且只写本机不落仓库）
-- 不要为此再引入界面自动化 / 辅助功能权限方案
+- 不要把浏览器/CDP 通道加回来（网页端没有签到入口，实测接口同样 710010702）
 - 不要提交 `data/`、`bin/`、`.venv/`、日志
 
 ## 踩过的坑（改代码前先看）
@@ -79,8 +79,10 @@ launchctl print "gui/$(id -u)/com.doubao.autocheckin" | head -5
 - **`security find-generic-password` 读到的密钥只在内存里用**，不要打印或拼进日志；Cookie 串同理。
 - **接口需要稳定的设备标识**：`web_id` / `tea_uuid` 由 `data/device.json` 里的随机种子派生，种子丢了会换设备标识；不要每次运行都随机生成。
 - **`code` 要按数字判**：`0` 成功；`710012001` 登录失效；`710010702` 是服务端「系统错误」——详情接口偶发时可以重试，领取接口返回它表示被拒绝（`CLAIM_REFUSED`），**当天不要在网页接口反复重试**，让用户去豆包电脑版点「立即签到」。
-- **网页接口不能真正领取**：`POST /alice/ug/campaign/landing/checkin` 在本机 Web 会话里一律回 `710010702 系统错误`，2026-12-17 实测在已登录豆包网页的 Chrome 页面里带 `X-Bogus`（`window.bdms.frontierSign({'X-MS-PAYLOAD': payload})`）+ `msToken` 调用也是同样错误，点客户端自己的「立即签到」也是「签到失败，请稍后重试」。因此 `poll` 当天 `CLAIM_REFUSED` 后不再重复发写请求。
-- **浏览器通道（`DOUBAO_TRANSPORT=auto|browser|http`）**：默认端口 `9222,9333,17331,17332`（`DOUBAO_BROWSER_PORTS` 可覆盖）。在 Chrome 实例里用 `PUT /json/new?url=` 临时开标签页打开 `https://www.doubao.com/chat/`，通过 `Runtime.evaluate` 做带签名的 `fetch`（`credentials:'include'`），完成即 `GET /json/close/<id>` 关掉标签页；只开临时标签页，不动用户已有标签页，也不用 Playwright 等第三方依赖（代码里自带极简 CDP WebSocket 客户端）。`auto` 下浏览器未登录/不可用会自动退回 Cookie + HTTP。`status`/`doctor` 的接口检查不走浏览器通道。
+- **接口参数对齐客户端（2026-12-17 从 `hot_update_biz.pak` 解出确认）**：客户端 `bootstrapAccount` 里 `aid=582478`（不是社区写的 497858）、`pkg_type=release_version`、`device_platform=web` + `doubao_device_platform=desktop`、`pc_version=doubao_pc_version` 取 UA `SamanthaDoubao/<ver>`（2.40.20）、`language=zh-CN`、`region/sys_region=CN`、`samantha_web=1`、`use-olympus-account=1`、`runtime=local_web`、`runtime_version=13.52.43`（由资源包版本 `1.0.12.5243` 换算）、`web_tab_id` 随机 uuid，请求头带 `Agw-Js-Conv: str`。客户端 `DailyCheckIn` 调 `POST /alice/ug/campaign/landing/checkin`，body 只有 `{"scene":"pc_incentive_task_mvp_v3"}`，成功条件是 `code∈{0,200}` 且 `data.checked_in===true`。客户端自身不额外签名（没有 X-Bogus/msToken）。
+- **网页端没有签到入口**：豆包网页版 `/chat/` 左栏菜单（设置/外观/下载/帮助/可用额度）里没有签到按钮，浏览器里也不存在可点的签到按钮。
+- **服务端/账号侧拒绝**：2026-12-17 实测把参数对齐到电脑版客户端后，`landing/checkin` 仍回 `710010702 系统错误`；客户端内点「立即签到」也弹「签到失败，请稍后重试」，客户端前端日志 `sidebar_card_popup_check_in_failed code=710010702`。遇到 `CLAIM_REFUSED` 当天 `poll` 不再重复发写请求，也不要反复点。
+- **点击兜底（`DOUBAO_TRANSPORT=auto|http|ui`）**：`ax/doubao_signin.swift` 按需编译到 `bin/doubao-ax-signin`（`bin/` 已在 gitignore）；需要辅助功能权限，先激活客户端到前台再点；点完必须用 detail 接口回查 `checked_in_today=true` 才算成功，拿不到证据报 `UNCONFIRMED`。接口错误（非 `AUTH_EXPIRED`/`NO_TASK`）时 auto 模式自动走兜底；若兜底也失败保留原错误码 `CLAIM_REFUSED` 并在 report 里说明兜底失败原因。
 - **领取接口幂等**：已签时返回 `data.idempotent=true`，按 `ALREADY` 处理；签完再查一次 detail 拿最新连续天数与累计额度当成功证据。
 - **Cookie 库版本 ≥ 24 时**，解密结果前 32 字节是 host 的 SHA-256，要去掉。
 - **Cookie 库被客户端占用**：先复制到临时目录（连同 `-wal`/`-shm`）再只读查询，别直接打开原库。

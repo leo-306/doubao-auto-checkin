@@ -15,7 +15,7 @@
 
 </div>
 
-> 一个自包含的小工具：读取本机已登录的豆包电脑版（或浏览器）里的 `doubao.com` 登录态，直接调用豆包网页端「天天领额度」活动接口完成每日签到。不依赖客户端界面结构，客户端改版也不怕。
+> 一个自包含的小工具：读取本机已登录的豆包电脑版（或浏览器）里的 `doubao.com` 登录态，用与豆包电脑版客户端一致的参数调用「天天领额度」活动接口完成每日签到；接口失败时兜底激活豆包客户端点击「立即签到」并回查确认。
 
 > [!TIP]
 > **⭐ 顺手点个 Star** —— 官方活动接口改版时修复会推到这里。Star 一下，等哪天连签断了，能一秒翻回来。
@@ -233,24 +233,13 @@ python3 checkin.py doctor     # 自检
         data/last-result.json + data/checkin.log
 ```
 
-为什么不用客户端界面自动化了：
+请求参数与点击兜底：
 
-| 方案 | 问题 |
-|---|---|
-| 辅助功能（AX）读界面点按钮 | 依赖界面结构、按钮文案、窗口是否在前台；客户端一改版就失效（之前多次 `UI_NOT_READY`） |
-| 网页端活动接口（当前方案） | 直接读本机登录态调接口，不碰界面；只要还登录着就能签，返回里有连续的签到天数和累计额度做证据 |
+1. **接口优先**：请求参数对齐豆包电脑版 2.40.20 客户端前端（从客户端资源包 `hot_update_biz.pak` 里的 `bootstrapAccount` / `eP()` / `eA()` 确认）：`aid=582478`、`pc_version=doubao_pc_version=2.40.20`、`device_platform=web` + `doubao_device_platform=desktop`、`runtime=local_web`、`runtime_version=13.52.43`、随机 `web_tab_id`，并带 `Agw-Js-Conv: str` 请求头。
+2. **客户端点「立即签到」真正的调用**：`POST /alice/ug/campaign/landing/checkin`，body 为 `{"scene":"pc_incentive_task_mvp_v3"}`；客户端只在 `code ∈ {0,200}` 且 `data.checked_in === true` 时算成功（见客户端 `s2-ug-sidebar-popup-host.*.js` 的 `DailyCheckIn` 调用）。
+3. **点击兜底**：`DOUBAO_TRANSPORT=auto`（默认）下，接口失败时激活豆包电脑版，用 macOS 辅助功能（AX）找到「立即签到」按钮并真实点击（`ax/doubao_signin.swift`，按需编译到 `bin/doubao-ax-signin`，首次使用需要到「系统设置 → 隐私与安全性 → 辅助功能」勾选运行程序），点完再用 detail 接口回查确认 `checked_in_today=true`。`DOUBAO_TRANSPORT=http` 只用接口不点击；`DOUBAO_TRANSPORT=ui` 只用点击兜底。
 
-### 浏览器通道（默认优先，可选）
-
-如果本机有一个开着远程调试端口的 Chrome 实例，并且里面已登录 `www.doubao.com`，`run` / `poll` / `silent` 会**默认优先走浏览器通道**：
-
-1. 探测端口（默认 `9222,9333,17331,17332`，可用 `DOUBAO_BROWSER_PORTS` 覆盖）
-2. 在实例里临时新开一个标签页打开 `https://www.doubao.com/chat/`，用页面自己的登录态和 `window.bdms.frontierSign` 签名调用 detail / checkin 接口，调用完立即关掉这个标签页
-3. 不读钥匙串、不读 Cookie 库、不点击豆包客户端界面
-
-浏览器通道不可用或该实例登录已过期时，`DOUBAO_TRANSPORT=auto`（默认）会自动退回「本机 Cookie + HTTP 接口」；设 `DOUBAO_TRANSPORT=http` 可强制走 HTTP，设 `DOUBAO_TRANSPORT=browser` 则只走浏览器（不可用直接报 `BROWSER_UNAVAILABLE`）。`status` 与 `doctor` 里的「签到接口」检查仍走本机 Cookie + HTTP。
-
-> 实测（2026-12-17）：网页端/浏览器内带签名调 `landing/checkin` 与客户端内点签到，都会收到 `710010702 系统错误`，说明该接口目前对网页通道拒绝领取（社区反馈网页调用失败还可能消耗当天次数）。遇到 `CLAIM_REFUSED` 当天不要反复重试。
+> 实测（2026-12-17）：把接口参数对齐到客户端后，`landing/checkin` 仍返回 `710010702 系统错误`；客户端内点「立即签到」也弹「签到失败，请稍后重试」，日志同样是 `710010702`。这是服务端/账号侧拒绝，不是请求参数问题。遇到 `CLAIM_REFUSED` 当天不要反复重试。
 
 ### 登录态来源优先级
 
@@ -272,8 +261,8 @@ python3 checkin.py doctor     # 自检
 | `DOUBAO_CHECKIN_LOG` | `$DOUBAO_DATA_DIR/checkin.log` | 日志路径 |
 | `DOUBAO_TIMEOUT` | `20` | 接口请求超时秒数 |
 | `DOUBAO_PYTHON` | 自动探测 | 指定安装器使用的 python3 |
-| `DOUBAO_TRANSPORT` | `auto` | `auto`：有可用浏览器实例优先走浏览器，否则退回本机 Cookie + HTTP；`browser`：只走浏览器；`http`：强制走 HTTP |
-| `DOUBAO_BROWSER_PORTS` | `9222,9333,17331,17332` | 浏览器通道要探测的 Chrome 远程调试端口（逗号分隔） |
+| `DOUBAO_TRANSPORT` | `auto` | `auto`：接口优先，失败后点击客户端「立即签到」兜底；`http`：只用接口；`ui`：只用点击兜底 |
+| `DOUBAO_AX_TIMEOUT` | `90` | 点击兜底等待客户端界面响应的超时秒数 |
 
 `data/checkin.log` 超过 512 KB 自动截断，只留最近 200 行。`data/device.json` 只存一个随机设备种子，不含任何账号信息。
 
@@ -290,8 +279,9 @@ python3 checkin.py doctor     # 自检
 | `COOKIE_UNREADABLE` | Cookie 加密格式不受支持（如 v20）。重新登录客户端，或用 `DOUBAO_COOKIE` |
 | `AUTH_EXPIRED` | Cookie 失效（接口返回 710012001）。重新登录豆包电脑版即可 |
 | `NO_TASK` | 这个账号没有「每日签到」任务（工作版/飞书企业账号没有这个活动），不是故障 |
-| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：网页接口/浏览器通道都领不了，当天 `poll` 不会重复写请求；请去豆包电脑版点「立即签到」 |
-| `BROWSER_UNAVAILABLE` | `DOUBAO_TRANSPORT=browser` 时没找到开着远程调试端口的 Chrome，或页面里调用接口失败；`auto` 模式会自动退回 HTTP |
+| `CLAIM_REFUSED` | 服务端拒绝领取（710010702 系统错误）：接口与点击兜底都会失败，属于服务端/账号侧拒绝，当天 `poll` 不会重复写请求 |
+| `NEED_AX` / `NO_CLIENT` / `NO_WINDOW` | 点击兜底的前提不满足：辅助功能未授权（系统设置 → 隐私与安全性 → 辅助功能勾选运行程序）/ 客户端未启动 / 窗口未就绪 |
+| `UI_UNCONFIRMED` | 点击了「立即签到」但接口回查仍未签到或拿不到成功证据，请人工确认额度是否到账 |
 | `API_ERROR` / `NETWORK_ERROR` | 服务端异常或网络失败，已自动重试 2 次；稍后再试或检查网络 |
 | launchd 任务没动静 | 手动 `python3 checkin.py run` 先跑通；再看 `data/launchd.err` 与 `data/checkin.log` |
 
@@ -305,7 +295,7 @@ python3 checkin.py doctor     # 自检
 - **Cookie 只在内存里用**：不写文件、不打印、不进日志、不进仓库
 - **密钥来自系统钥匙串**：读取豆包客户端自己的 `Doubao Safe Storage` 条目，macOS 会弹授权框，可用「始终允许」记住
 - **只访问豆包域名**：网络请求只有 `https://www.doubao.com/alice/ug/campaign/...` 两个签到接口
-- **不碰界面**：不启动浏览器窗口、不截图、不模拟点击、不改客户端配置
+- **默认不碰界面**：接口优先，不截图、不改客户端配置；只有接口失败走点击兜底时才会激活豆包客户端并点「立即签到」（需辅助功能权限）
 - **仓库干净**：无密钥、无 Cookie、无账号信息；`data/`、`.venv/`、`bin/` 均在 `.gitignore`
 
 需要如实说明的风险：登录 Cookie 等价于账号登录态，能读到它的程序就能操作该账号。这个工具的设计是只从你本人机器读取、只发往豆包官方域名；代码在 `checkin.py` 单文件里，可以直接读完再决定用不用。

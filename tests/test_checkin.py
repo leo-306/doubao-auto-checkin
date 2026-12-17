@@ -166,75 +166,105 @@ class CommandTest(unittest.TestCase):
         claim_mock.assert_not_called()
 
 
-class BrowserTransportTest(unittest.TestCase):
-    def test_status_and_claim_can_go_through_browser(self):
-        with mock.patch.object(checkin, "_browser_request_with_retry",
-                               return_value=detail_payload(False, 4, 200, 6900)) as bm:
-            st = checkin.fetch_status(None, None, browser=True)
-        self.assertFalse(st["checked_in"])
-        self.assertEqual(bm.call_args[0][0], checkin.DETAIL_PATH)
-        with mock.patch.object(checkin, "_browser_request_with_retry",
-                               return_value={"code": 0, "data": {"reward_amount": 200}}) as bm:
-            res = checkin.claim(None, None, browser=True)
-        self.assertEqual(res, {"state": "signed", "credit": 200})
-        self.assertEqual(bm.call_args[0][0], checkin.CHECKIN_PATH)
+class UIFallbackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patches = [
+            mock.patch.object(checkin, "DATA_DIR", self.tmp.name),
+            mock.patch.object(checkin, "RESULT_PATH", os.path.join(self.tmp.name, "last-result.json")),
+            mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "auto"}, clear=False),
+        ]
+        for p in self.patches:
+            p.start()
+        self.before = {"checked_in": False, "continuous_days": 4, "reward_amount": 200, "total_amount": 6900}
+        self.after = {"checked_in": True, "continuous_days": 5, "reward_amount": 200, "total_amount": 7100}
 
-    def test_browser_auto_prefers_browser(self):
-        before = {"checked_in": False, "continuous_days": 4, "reward_amount": 200, "total_amount": 6900}
-        after = {"checked_in": True, "continuous_days": 5, "reward_amount": 200, "total_amount": 7100}
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.object(checkin, "DATA_DIR", tmp), \
-             mock.patch.object(checkin, "RESULT_PATH", os.path.join(tmp, "last-result.json")), \
-             mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "auto"}, clear=False), \
-             mock.patch.object(checkin, "browser_transport_enabled", return_value=True), \
-             mock.patch.object(checkin, "fetch_status", side_effect=[before, after]) as fs, \
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_http_success_does_not_click(self):
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", side_effect=[self.before, self.after]), \
              mock.patch.object(checkin, "claim", return_value={"state": "signed", "credit": 200}), \
-             mock.patch.object(checkin, "load_cookie") as lc:
+             mock.patch.object(checkin, "ui_click_checkin") as ui_mock:
             payload = checkin.cmd_run("run")
         self.assertEqual(payload["result"], "SUCCESS")
-        self.assertTrue(fs.call_args.kwargs.get("browser"))
-        lc.assert_not_called()
+        self.assertEqual(payload["source"], "测试")
+        ui_mock.assert_not_called()
 
-    def test_browser_auto_falls_back_to_http(self):
-        before = {"checked_in": False, "continuous_days": 4, "reward_amount": 200, "total_amount": 6900}
-        after = {"checked_in": True, "continuous_days": 5, "reward_amount": 200, "total_amount": 7100}
+    def test_http_refused_falls_back_to_ui_click(self):
+        def fake_fetch(cookie, seed):
+            return self.before
+
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", side_effect=fake_fetch), \
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin", return_value={
+                 "result": "SUCCESS", "report": "签到成功，+200 额度", "reward": 200}) as ui_mock:
+            payload = checkin.cmd_run("run")
+        ui_mock.assert_called_once_with()
+        self.assertEqual(payload["result"], "UNCONFIRMED")
+        self.assertTrue(payload["needs_attention"])
+
+    def test_http_refused_ui_confirmed_success(self):
         calls = []
 
-        def fake_fetch(cookie, seed, browser=False):
-            calls.append(browser)
-            if browser:
-                raise checkin.CheckinError("BROWSER_UNAVAILABLE", "没有开着远程调试端口的 Chrome")
-            return before if calls.count(False) == 1 else after
+        def fake_fetch(cookie, seed):
+            calls.append(1)
+            return self.before if len(calls) == 1 else self.after
 
-        with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.object(checkin, "DATA_DIR", tmp), \
-             mock.patch.object(checkin, "RESULT_PATH", os.path.join(tmp, "last-result.json")), \
-             mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "auto"}, clear=False), \
-             mock.patch.object(checkin, "browser_transport_enabled", return_value=True), \
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
              mock.patch.object(checkin, "fetch_status", side_effect=fake_fetch), \
-             mock.patch.object(checkin, "claim", return_value={"state": "signed", "credit": 200}), \
-             mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")):
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin", return_value={
+                 "result": "SUCCESS", "report": "签到成功，+200 额度", "reward": 200, "evidence": "弹窗"}):
             payload = checkin.cmd_run("run")
         self.assertEqual(payload["result"], "SUCCESS")
-        self.assertEqual(calls, [True, False, False])
+        self.assertIn("点击兜底", payload["source"])
+        self.assertEqual(payload["gained"], 200)
 
-    def test_transport_env_switch(self):
-        with mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "http"}, clear=False):
-            self.assertFalse(checkin.browser_transport_enabled())
-        with mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "browser"}, clear=False):
-            self.assertTrue(checkin.browser_transport_enabled())
-        with mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "auto"}, clear=False), \
-             mock.patch.object(checkin, "port_alive", return_value=False):
-            self.assertFalse(checkin.browser_transport_enabled())
-        with mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "auto"}, clear=False), \
-             mock.patch.object(checkin, "port_alive", side_effect=lambda p: p == 17331):
-            self.assertTrue(checkin.browser_transport_enabled())
+    def test_http_refused_ui_already(self):
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", return_value=self.before), \
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin", return_value={"result": "ALREADY", "report": "今日已签到"}):
+            payload = checkin.cmd_run("run")
+        self.assertEqual(payload["result"], "ALREADY")
 
-    def test_ports_env(self):
-        with mock.patch.dict(os.environ, {"DOUBAO_BROWSER_PORTS": "9222, 18888 ,x"}, clear=False):
-            self.assertEqual(checkin.browser_ports(), [9222, 18888])
-        with mock.patch.dict(os.environ, {"DOUBAO_BROWSER_PORTS": ""}, clear=False):
-            self.assertEqual(checkin.browser_ports(), list(checkin.BROWSER_PORTS_DEFAULT))
+    def test_http_refused_ui_need_ax_keeps_root_cause(self):
+        with mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", return_value=self.before), \
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin", side_effect=checkin.CheckinError("NEED_AX", "需要勾选辅助功能")):
+            payload = checkin.cmd_run("run")
+        self.assertEqual(payload["error"], "CLAIM_REFUSED")
+        self.assertIn("点击兜底也失败", payload["report"])
+
+    def test_http_transport_does_not_fallback(self):
+        with mock.patch.dict(os.environ, {"DOUBAO_TRANSPORT": "http"}, clear=False), \
+             mock.patch.object(checkin, "load_cookie", return_value=("c=1", "测试")), \
+             mock.patch.object(checkin, "load_seed", return_value="seed"), \
+             mock.patch.object(checkin, "fetch_status", return_value=self.before), \
+             mock.patch.object(checkin, "claim", side_effect=checkin.CheckinError("CLAIM_REFUSED", "服务端拒绝领取")), \
+             mock.patch.object(checkin, "ui_click_checkin") as ui_mock:
+            payload = checkin.cmd_run("run")
+        self.assertEqual(payload["error"], "CLAIM_REFUSED")
+        ui_mock.assert_not_called()
+
+    def test_api_url_uses_desktop_client_params(self):
+        url = checkin.api_url(checkin.DETAIL_URL, "seed")
+        self.assertIn("aid=582478", url)
+        self.assertIn("pc_version=" + checkin.CLIENT_VERSION, url)
+        self.assertIn("doubao_device_platform=desktop", url)
+        self.assertIn("web_tab_id=", url)
+        self.assertIn("runtime=local_web", url)
 
 
 class SeedTest(unittest.TestCase):
